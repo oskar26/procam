@@ -8,9 +8,10 @@ with gyro stabilization, film-like noise reduction, an iPhone-style auto look an
 
 <p align="center"><img src="docs/screenshots/viewfinder.jpg" alt="Viewfinder"></p>
 
-> **Beta. Snapdragon 8 Gen 2 or equivalent required.** ProCam works only on phones with a Snapdragon chip —
-> MediaTek and Exynos phones are not supported because of hardware limitations. See [Requirements](#requirements).
-> Expect rough edges and please report them (see [Reporting a problem](#reporting-a-problem)).
+> **Beta. Snapdragon 8 Gen 2 or equivalent required.** The current build is `0.2.0-beta "Push"`.
+> ProCam works only on phones with a Snapdragon chip — MediaTek and Exynos phones are not supported because
+> of hardware limitations. See [Requirements](#requirements). Expect rough edges and please report them
+> (see [Reporting a problem](#reporting-a-problem)).
 
 ## Why
 
@@ -27,20 +28,36 @@ or a flat log image ready for grading.
 - No artificial sharpening and no artificial smoothing. Highlight recovery keeps bright skies and lamps from clipping harshly.
 - Colour from the sensor's calibration (DNG colour matrices), with fallbacks for lenses that ship weak or placeholder calibration.
 - **14 log profiles** with their real gamuts: ARRI LogC3 / LogC4, Sony S-Log3, Panasonic V-Log, Fujifilm F-Log / F-Log2, Canon Log 3, Apple Log, RED Log3G10, DaVinci Intermediate, ACEScct, Nikon N-Log, DJI D-Log, HLG — plus a free gamut choice. "Show log as Rec.709" keeps the viewfinder normal while the file stays log.
-- **Noise reduction**: temporal + colour, motion-aware (no ghosting), with adjustable natural film grain so it never looks plastic.
+- **Noise reduction and grain**: temporal + colour, motion-aware (no ghosting), with Light / Balanced / Strong denoise levels and Natural / Fine / Clean grain. Dynamic tone mapping can be switched off if you want the flatter response.
 
 **Motion**
 - **Gyro stabilization** with look-ahead, rolling-shutter correction and OIS compensation. The viewfinder stays unstabilized and responsive; the recorded file is stabilized.
 - **180° shutter** for cinematic motion blur when the phone is steady, with anti-flicker for 50 / 60 Hz lights.
 
 **Camera**
-- Every camera on the phone — ultra-wide, wide, telephoto, front — with its focal length in mm.
+- Every RAW-capable camera the phone exposes to apps — ultra-wide, wide, telephoto, front — with its focal length in mm. On multi-camera phones, lens presets switch between the optical stops; the zoom slider snaps to them and continues into digital zoom.
+- **Manual controls**: shutter speed, ISO, white balance preset and focus distance preset, next to the iPhone-style auto exposure and 180° shutter.
 - iPhone-style tap to focus and expose, which resets when you move to a new scene; AE/AF lock.
 - 4K / 2.7K / 1080p / 720p, 16:9 / 17:9 / 2:1 / 2.39:1 / 4:3 / 1:1, 24 / 25 / 30 fps, three bitrates. Lower resolutions are downsampled from the full sensor, so older phones can still shoot clean video.
 
+**Gallery**
+- **In-app gallery** for ProCam recordings, including clips from older VidUltra builds. Playback, share, delete and "open with" without leaving the app for a second gallery.
+- **Day sections** (Today, Yesterday, then dates), **grid or list** view, and sorting by **newest, oldest or largest file**.
+- **Month rail** for jumping through long libraries, with a haptic tick as you move through it.
+- **Info panel** with captured date, duration, file size, format, log profile, device and folder, plus stream details — resolution, codec, frame rate, bitrate, container, colour and rotation — when the file exposes them.
+- **Apple Log LUT preview**: Apple Log clips can be viewed through a Rec.709 LUT in the player. The recording itself is untouched; the LUT is preview only.
+
+**Power and reliability**
+- **Record with the screen off**: a foreground service and wake lock keep a take running when the display sleeps or you leave the app, with a notification to return to the camera or stop.
+- **Battery saver**: fewer preview frames and no RAW preview stream behind the viewfinder, for long takes. Recording start is a little slower in this mode.
+- Thermal-aware preview throttling: when the phone gets hot, the preview slows down instead of the recording being silently re-timed.
+- **Faster record start**: the encoder is prepared while you are framing. In normal mode the RAW pipeline is also built during preview, so the first recording frame does not pay that setup cost.
+- **Cleaner clip start and stop**: with the default viewfinder, recording continues from the exposure it is already using, and frames still in flight are drained before the file is finalized.
+- **Reconnect resilience**: if the camera is disconnected or a transient HAL error closes the session, the app reopens it instead of leaving a dead viewfinder. This keeps the camera usable; it is not a guarantee that an in-progress clip survives a camera service restart.
+
 **Interface**
 - Clean viewfinder — only the picture, histogram, focus box, grid and level. Every readout lives in a bar below the picture: resolution, frame rate, shutter, ISO, timer and audio meter, white balance, exposure, minutes of storage left, battery.
-- Format changes restart only the camera, in about a second, without leaving the app.
+- Format changes restart only the camera, without leaving the app.
 
 <table>
 <tr><td><img src="docs/screenshots/lenses.jpg" alt="Lens picker"></td><td><img src="docs/screenshots/focus.jpg" alt="Tap to focus"></td></tr>
@@ -60,7 +77,7 @@ or a flat log image ready for grading.
 - **Snapdragon only.** Phones with MediaTek or Exynos chips are not supported — they have hardware limitations
   and ProCam will not work on them.
 - Android 13 or newer.
-- A camera that offers RAW capture to apps (Camera2 `RAW` capability).
+- A camera that offers RAW capture to apps (Camera2 `RAW` capability). Lens availability and per-lens RAW support vary by phone; ProCam lists the cameras and formats the phone actually exposes, and some ultra-wide or telephoto lenses may not be usable for RAW recording.
 - A 10-bit HEVC encoder is used when the phone has one, otherwise H.264 8-bit.
 
 The app checks all of this at start and only offers the resolutions, frame rates and codecs your phone can actually record.
@@ -69,7 +86,7 @@ The app checks all of this at start and only offers the resolutions, frame rates
 
 Download the APK from [Releases](../../releases) and open it on your phone (allow installing from your browser or file manager when asked).
 
-Recordings are saved to `DCIM/ProCam`.
+Recordings are saved to `DCIM/ProCam`. Clips from older VidUltra builds stay in `DCIM/VidUltra` and still appear in the in-app gallery.
 
 ## Reporting a problem
 
@@ -103,6 +120,14 @@ uses them automatically:
 | `PROCAM_KEYSTORE_PASSWORD` | keystore password |
 | `PROCAM_KEY_ALIAS` | key alias |
 | `PROCAM_KEY_PASSWORD` | key password |
+
+## Roadmap
+
+How far ProCam can go, the planned phases and the limits: [docs/FUTURE.md](docs/FUTURE.md).
+
+## Release names
+
+Versioning scheme, codenames and release notes: [docs/RELEASES.md](docs/RELEASES.md).
 
 ## License
 

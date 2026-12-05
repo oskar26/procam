@@ -73,7 +73,17 @@ final class Engine {
 
     // Tuning switches (launch extras)
     static boolean fp16;                     // half-precision develop arithmetic
+    // Keep the RAW stream running behind the ISP viewfinder. Switching it on at the record
+    // button costs about a second on many HALs (sensor mode change and buffer allocation);
+    // battery saver turns this off and accepts the slower start.
+    static boolean instantStart = true;
     static int previewEveryWhileRecording = 1;
+    // Manual exposure / color (see SettingsSheet MANUAL). -1 / null means the camera decides.
+    static volatile boolean manualExposure;
+    static volatile int manualIso = 400;
+    static volatile long manualShutterNs = 16_666_667L;
+    static volatile int manualWbMode = -1;          // CaptureRequest.CONTROL_AWB_MODE_*, -1 = auto
+    static volatile float manualFocusDiopters = -1; // 0 = infinity, -1 = auto focus
     static boolean eis = true;               // gyro stabilization while recording
     static float eisZoom = 1.20f;            // fixed crop that buys stabilization margin
     // Fixed crop + per-axis soft limit (offline-tuned): no zoom "breathing". The dynamic crop
@@ -155,6 +165,9 @@ final class Engine {
     private Stabilizer stab;
     private int lookaheadFrames;
     private boolean skewWarned;
+    // Zoom (logical camera: the HAL picks the physical lens)
+    private float zoom = 1f, zoomMin = 1f, zoomMax = 1f;
+    private boolean zoomSupported;
     private static final class Pending {
         final Image img;
         final long ts;
@@ -194,8 +207,19 @@ final class Engine {
     private AudioEncoder audio;
     private volatile boolean recording;
     private long recordBaseNs;
+    // The stop button cuts the clip at this moment, but RAW frames captured just before it are
+    // still travelling through the camera pipeline. Keep consuming until one arrives from after
+    // the cut, so the last ~0.4 s of the clip is not thrown away.
+    private boolean stopping;
+    private long stopBaseNs;
     private String outputPath;
     private BufferedWriter frameLog;
+    // The HEVC/H.264 encoder is configured and started ahead of time, while the user is still
+    // framing. Starting a clip then only creates the muxer and starts the RAW stream.
+    private boolean encoderReady, encoderPreparing, encoderReleasing;
+    private boolean startRequested;
+    private int startRetries;
+    private long lastPrewarmAttempt;
 
     // Colour matrix source: "cm" = DNG ColorMatrix path (default, any phone),
     // "isp" = vendor runtime CCM where published, "fm" = forward matrix as shipped.
@@ -288,6 +312,9 @@ final class Engine {
             logGamut = gamut;
             String g = ColorSpaces.GAMUTS[gamut].name.replaceAll("[^A-Za-z0-9.]", "");
             logTag = p.fileTag + "_" + g;
+            // Container colour tags are fixed at configure time: rebuild the prewarmed encoder.
+            discardEncoder();
+            prewarmEncoder();
             Log.i(TAG, "output: " + (log ? p.name + " / " + ColorSpaces.GAMUTS[gamut].name : "Rec.709"));
         });
     }
@@ -297,6 +324,42 @@ final class Engine {
             if (recording) return;
             eis = on;
             streamRaw(rawActive());   // OIS follows (off with gyro EIS, on without)
+        });
+    }
+
+    /** Zoom ratio of the logical camera (0.6 = ultra-wide, 1 = main, >1 = tele / digital). */
+    void setZoom(float z) {
+        if (setup == null) {   // called between engines: the value is clamped when the camera opens
+            zoom = z;
+            return;
+        }
+        gl.post(() -> {
+            float nz = Math.max(zoomMin, Math.min(zoomMax, z));
+            if (Math.abs(nz - zoom) < 0.001f) return;
+            zoom = nz;
+            if (session != null) streamRaw(rawActive());
+        });
+    }
+
+    float zoom() {
+        return zoom;
+    }
+
+    /** Rebuilds the repeating request after a live manual control changed. */
+    void refreshRequest() {
+        gl.post(() -> streamRaw(rawActive()));
+    }
+
+    /**
+     * Battery saver: no RAW stream behind the ISP viewfinder (the sensor can idle between
+     * previews) and only every third preview frame is drawn while recording.
+     */
+    void setBatterySaver(boolean on) {
+        gl.post(() -> {
+            instantStart = !on;
+            previewEveryWhileRecording = on ? 3 : 1;
+            if (session != null) streamRaw(rawActive());
+            Log.i(TAG, "battery saver " + on);
         });
     }
 
@@ -410,7 +473,7 @@ final class Engine {
             nx = 1 - nx;
             ny = 1 - ny;
         }
-        float z = recording && eis ? eisZoom : 1f;
+        float z = (recording && eis ? eisZoom : 1f) * Math.max(1f, zoom);
         float cx = setup.cropX + setup.cropW / 2f, cy = setup.cropY + setup.cropH / 2f;
         return new float[]{cx + (nx - 0.5f) * setup.cropW / z, cy + (ny - 0.5f) * setup.cropH / z};
     }
@@ -531,6 +594,10 @@ final class Engine {
         /** ~4x a second, on the camera's thread. */
         default void onReadout(Readout r) {
         }
+
+        /** Something in the camera pipeline failed; the text is safe to show to the user. */
+        default void onError(String message) {
+        }
     }
 
     private volatile Listener listener;
@@ -552,10 +619,25 @@ final class Engine {
 
     @SuppressLint("MissingPermission")
     void openCamera(int displayRotationDeg, int forceFormat, int forceOutW, int forceOutH) {
+        lastRotation = displayRotationDeg;
+        lastFmt = forceFormat;
+        lastOutW = forceOutW;
+        lastOutH = forceOutH;
         CameraManager cm = context.getSystemService(CameraManager.class);
         try {
+            // A vendor camera provider can restart for a moment after the app (re)opens. Do not
+            // keep readers from a previous half-open attempt.
+            if (session == null) {
+                if (reader != null) { reader.close(); reader = null; }
+                if (ispReader != null) { ispReader.close(); ispReader = null; }
+            }
             setup = DeviceSetup.choose(cm, displayRotationDeg, forceFormat, forceOutW, forceOutH);
             CameraCharacteristics ch = setup.chars;
+            zoom = Math.max(setup.zoomMin, Math.min(setup.zoomMax, zoom));
+            zoomMin = setup.zoomMin;
+            zoomMax = setup.zoomMax;
+            zoomSupported = ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) != null;
+            Log.i(TAG, "zoom ready " + zoom + " in " + zoomMin + ".." + zoomMax + " presets=" + setup.zoomPresets.size());
             color = new ColorMath(ch);
             int cfa = ch.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT);
             // 2x2 index (row*2+col) of the red and blue sites for RGGB, GRBG, GBRG, BGGR
@@ -595,6 +677,14 @@ final class Engine {
             openDevice(cm, 0);
         } catch (Exception e) {
             Log.e(TAG, "openCamera", e);
+            if (!released && openCameraTries < 20) {
+                openCameraTries++;
+                Log.w(TAG, "camera not ready, retry " + openCameraTries);
+                cam.postDelayed(() -> openCamera(lastRotation, lastFmt, lastOutW, lastOutH), 700);
+                return;
+            }
+            Listener l = listener;
+            if (l != null) l.onError("This camera is not supported: " + e.getMessage());
         }
     }
 
@@ -609,6 +699,7 @@ final class Engine {
                         d.close();
                         return;
                     }
+                    openCameraTries = 0;
                     device = d;
                     startSession();
                 }
@@ -616,24 +707,37 @@ final class Engine {
                 @Override
                 public void onDisconnected(CameraDevice d) {
                     d.close();
+                    if (released) return;
+                    Log.w(TAG, "camera disconnected, reopening");
+                    CameraCaptureSession old = session;
+                    session = null;
+                    if (old != null) old.close();
+                    cam.postDelayed(() -> openDevice(cm, 0), 400);
                 }
 
                 @Override
                 public void onError(CameraDevice d, int error) {
                     Log.e(TAG, "camera error " + error);
                     d.close();
-                    if ((error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE) && attempt < 8 && !released) {
-                        cam.postDelayed(() -> openDevice(cm, attempt + 1), 250);
+                    if (released) return;
+                    if (error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE) {
+                        if (attempt < 24) cam.postDelayed(() -> openDevice(cm, attempt + 1), 300);
+                    } else {
+                        // A wedged camera (service restart, thermal, OEM policy) can often be reopened.
+                        if (attempt < 20) cam.postDelayed(() -> openDevice(cm, attempt + 1), 800);
                     }
                 }
             }, cam);
         } catch (Exception e) {
             Log.e(TAG, "openCamera", e);
-            if (attempt < 8 && !released) cam.postDelayed(() -> openDevice(cm, attempt + 1), 250);
+            // The camera provider reappears a few seconds after a service restart; keep trying.
+            if (attempt < 30 && !released) cam.postDelayed(() -> openDevice(cm, attempt + 1), 500);
         }
     }
 
     private volatile boolean released;
+    private int openCameraTries;
+    private int lastRotation, lastFmt = -1, lastOutW, lastOutH;
 
     /** Lens model in raw-pixel coordinates, gyro, and the stabilizer. */
     private void setupStabilizer(CameraCharacteristics ch) {
@@ -727,7 +831,7 @@ final class Engine {
                                 }
                             }
                         };
-                        s.setRepeatingRequest(buildRequest(!ispViewfinder), captureCallback, cam);
+                        s.setRepeatingRequest(buildRequest(!ispViewfinder || instantStart), captureCallback, cam);
                     } catch (Exception e) {
                         Log.e(TAG, "repeating request", e);
                     }
@@ -736,19 +840,23 @@ final class Engine {
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
                     Log.e(TAG, "session configure failed");
+                    if (!released) cam.postDelayed(() -> openDevice(
+                            context.getSystemService(CameraManager.class), 1), 700);
                 }
             });
             device.createCaptureSession(sc);
         } catch (Exception e) {
             Log.e(TAG, "startSession", e);
+            if (!released) cam.postDelayed(() -> openDevice(
+                    context.getSystemService(CameraManager.class), 1), 700);
         }
     }
 
     /** Switch the camera between viewfinder-only (ISP) and recording (RAW + ISP). */
     private void streamRaw(boolean on) {
-        if (session == null) return;
+        if (released || session == null) return;
         try {
-            session.setRepeatingRequest(buildRequest(on || !ispViewfinder), captureCallback, cam);
+            session.setRepeatingRequest(buildRequest(on || !ispViewfinder || instantStart), captureCallback, cam);
         } catch (Exception e) {
             Log.e(TAG, "switch RAW stream", e);
         }
@@ -764,6 +872,7 @@ final class Engine {
         if (withRaw) b.addTarget(reader.getSurface());
         b.addTarget(ispReader.getSurface());
         b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(setup.fps, setup.fps));
+        if (zoomSupported) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom);
         // Focus: continuous, or held on the tapped point (AF_MODE_AUTO keeps the lens where the
         // trigger left it, which is also how AE/AF lock holds focus).
         float[] fp = focusSensorPoint();
@@ -785,6 +894,18 @@ final class Engine {
                         new android.hardware.camera2.params.MeteringRectangle(face,
                                 android.hardware.camera2.params.MeteringRectangle.METERING_WEIGHT_MAX)});
             }
+        }
+        if (manualFocusDiopters >= 0 && contains(afModes, CaptureRequest.CONTROL_AF_MODE_OFF)) {
+            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, Math.max(0f, manualFocusDiopters));
+        }
+        // White balance: Auto or one of the fixed illuminants the camera exposes.
+        int[] awbModes = ch.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES);
+        if (awbModes != null) {
+            int wbm = manualWbMode >= 0 ? manualWbMode : CaptureRequest.CONTROL_AWB_MODE_AUTO;
+            if (contains(awbModes, wbm)) b.set(CaptureRequest.CONTROL_AWB_MODE, wbm);
+            else if (contains(awbModes, CaptureRequest.CONTROL_AWB_MODE_AUTO))
+                b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
         }
         // the HAL's AE (ISP viewfinder only): lock and compensation follow the UI
         b.set(CaptureRequest.CONTROL_AE_LOCK, aeAfLocked);
@@ -816,7 +937,14 @@ final class Engine {
                 Log.w(TAG, "vendor stabilization key rejected: " + e);
             }
         }
-        if (ae != null && rawActive() && ae.started() && ae.requestExposureNs() > 0) {
+        int[] caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        if (manualExposure && contains(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) {
+            long frame = 1_000_000_000L / setup.fps;
+            b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, Math.min(manualShutterNs, frame));
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, manualIso);
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, frame);
+        } else if (ae != null && rawActive() && ae.started() && ae.requestExposureNs() > 0) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ae.requestExposureNs());
             b.set(CaptureRequest.SENSOR_SENSITIVITY, ae.requestIso());
@@ -1084,11 +1212,20 @@ final class Engine {
         long ts = img.getTimestamp();
         if (lastTs != 0 && ts - lastTs > 1_500_000_000L / setup.fps) statDropped++;
         lastTs = ts;
+        if (stopping) {
+            if (ts > stopBaseNs) {     // every frame up to the cut has arrived
+                img.close();
+                finishStop();
+                return;
+            }
+        }
+        // Build the RAW pipeline while the viewfinder is still running. Doing this on the
+        // first recording frame cost a visible ~300 ms freeze and delayed the first encode.
+        if (program == 0) initPipeline(img);
         if (!recording && ispViewfinder) {   // late frames after a stop
             img.close();
             return;
         }
-        if (program == 0) initPipeline(img);
         if (ae != null && (recording ? ts >= recordBaseNs : !ispViewfinder)) meter(img, ts);
 
         if (recording && eis) {
@@ -1120,6 +1257,12 @@ final class Engine {
             if (!readyLogged && setup != null) {
                 readyLogged = true;
                 Log.i(TAG, "READY");   // test scripts wait for this before sending commands
+            }
+            // Warm the encoder while the user is framing: the 1 s MediaCodec start moved out of
+            // the record button path. A retry is allowed every second if it failed.
+            if (!encoderReady && !encoderPreparing && !encoderReleasing && !recording
+                    && setup != null && SystemClock.elapsedRealtime() - lastPrewarmAttempt > 1000) {
+                prewarmEncoder();
             }
             long ts = img.getTimestamp();
             if (recording && eis && vision != null) feedVision(img, ts);
@@ -1197,6 +1340,7 @@ final class Engine {
      * buffer: no GPU readback, nothing waits.
      */
     private void meter(Image img, long ts) {
+        if (manualExposure) return;
         TotalCaptureResult res = resultFor(ts);
         if (res == null) return;
         Long exp = res.get(CaptureResult.SENSOR_EXPOSURE_TIME);
@@ -1473,10 +1617,10 @@ final class Engine {
     }
 
     /** Stabilized: develop the needed sensor region, then warp it into each surface. */
-    private void processStabilized(Pending p) {
+    private boolean processStabilized(Pending p) {
         try {
             TotalCaptureResult res = resultFor(p.ts);
-            if (res == null) return;
+            if (res == null) return false;
             Long exp = res.get(CaptureResult.SENSOR_EXPOSURE_TIME);
             Long skew = res.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
             if (skew == null) {
@@ -1488,7 +1632,7 @@ final class Engine {
                 }
             }
             long exposureNs = exp == null ? 10_000_000L : exp;
-            if (!stab.compute(p.ts, exposureNs, skew)) return;
+            if (!stab.compute(p.ts, exposureNs, skew)) return false;
 
             long t0 = System.nanoTime();
             int rw = setup.rawSize.getWidth(), rh = setup.rawSize.getHeight();
@@ -1592,8 +1736,31 @@ final class Engine {
             GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
             logFrame(p.ts, res, stab.alpha, stab.boxX, stab.boxY, stab.boxW, stab.boxH);
             finishStats(t0, t1);
+            return true;
         } finally {
             p.img.close();
+        }
+    }
+
+    /**
+     * Drain frames held for EIS look-ahead. Gyro samples arrive a little later than the frame
+     * they describe, so a frame at the very end can be unprocessable for a few hundred ms.
+     * Wait for the gyro rather than dropping the last half second of the clip.
+     */
+    private void flushStabilizerQueue() {
+        long deadline = SystemClock.uptimeMillis() + 900;
+        while (!queue.isEmpty()) {
+            Pending p = queue.peek();
+            if (processStabilized(p)) {
+                queue.poll();
+                continue;
+            }
+            if (SystemClock.uptimeMillis() >= deadline) {
+                Log.w(TAG, "EIS flush: dropping " + queue.size() + " frame(s) without gyro");
+                while (!queue.isEmpty()) queue.poll().img.close();
+                break;
+            }
+            SystemClock.sleep(10);
         }
     }
 
@@ -2038,22 +2205,39 @@ final class Engine {
     }
 
     private void setRecordingNow(boolean on) {
+        if (released) return;
         if (setup == null || (!ispViewfinder && program == 0)) {
             Log.w(TAG, "record command ignored: camera not ready yet");
             return;
         }
         if (on && !recording) {
-            if (noise != null) noise.reset();
+            startRequested = true;
+            startRetries = 0;
             startRecording();
         }
-        else if (!on && recording) stopRecording();
+        else if (!on && (recording || startRequested)) {
+            startRequested = false;
+            if (recording) stopRecording();
+        }
     }
 
+    /** The encoder is prewarmed, so this only has to set up the muxer and switch RAW on. */
     private void startRecording() {
+        if (released || recording || !startRequested) return;
+        if (!encoderReady) {
+            if (encoderPreparing || encoderReleasing) {
+                retryStart();
+                return;
+            }
+            prewarmEncoder();
+            if (!encoderReady) {
+                retryStart();
+                return;
+            }
+        }
         try {
             File dir = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES);
             String name = new SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(new Date());
-            boolean hlg = recordLog && logCurve == ColorSpaces.HLG;
             String base = "VU_" + name + (recordLog ? "_" + logTag : "_Rec709");
             outputPath = "DCIM/ProCam/" + base + ".mp4";
             android.content.ContentResolver cr = context.getContentResolver();
@@ -2065,7 +2249,7 @@ final class Engine {
             android.net.Uri uri = cr.insert(android.provider.MediaStore.Video.Media.getContentUri(
                     android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY), cv);
             android.os.ParcelFileDescriptor pfd = cr.openFileDescriptor(uri, "rw");
-            muxer = new Muxer(pfd.getFileDescriptor(), outputPath, () -> {
+            final Muxer m = new Muxer(pfd.getFileDescriptor(), outputPath, () -> {
                 try {
                     pfd.close();
                 } catch (IOException ignored) {
@@ -2076,75 +2260,34 @@ final class Engine {
                 Listener l = listener;
                 if (l != null) l.onSaved(uri);
             });
+            muxer = m;
+            VideoSink s = sink;
+            if (s == null) throw new IllegalStateException("encoder sink missing");
+            s.muxer = m;
+            if (s.format != null) m.addTrack(true, s.format);
 
-            MediaFormat f = MediaFormat.createVideoFormat(setup.mime, setup.outW, setup.outH);
-            f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-            f.setInteger(MediaFormat.KEY_BIT_RATE, setup.bitrate);
-            f.setInteger(MediaFormat.KEY_BITRATE_MODE, setup.bitrateMode);
-            f.setInteger(MediaFormat.KEY_FRAME_RATE, setup.fps);
-            f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, 30f / setup.fps);
-            f.setInteger(MediaFormat.KEY_PROFILE, setup.tenBit ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
-                    : MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
-            // Rec.709 look: BT.709. Log: wide-gamut container tags as cinema cameras / the
-            // reference app write them (graders interpret log by name). HLG: BT.2100 HLG.
-            f.setInteger(MediaFormat.KEY_COLOR_STANDARD,
-                    recordLog ? MediaFormat.COLOR_STANDARD_BT2020 : MediaFormat.COLOR_STANDARD_BT709);
-            f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, hlg ? MediaFormat.COLOR_TRANSFER_HLG
-                    : MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
-            f.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
-            f.setInteger(MediaFormat.KEY_PRIORITY, 0);
-            videoCodec = MediaCodec.createByCodecName(setup.encoderName);
-            videoCodec.setCallback(new MediaCodec.Callback() {
-                @Override
-                public void onInputBufferAvailable(MediaCodec c, int i) {
-                }
-
-                @Override
-                public void onOutputBufferAvailable(MediaCodec c, int i, MediaCodec.BufferInfo info) {
-                    muxer.write(true, c.getOutputBuffer(i), info);
-                    c.releaseOutputBuffer(i, false);
-                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                        c.stop();
-                        c.release();
-                        muxer.end(true);
-                    }
-                }
-
-                @Override
-                public void onError(MediaCodec c, MediaCodec.CodecException e) {
-                    Log.e(TAG, "video codec", e);
-                }
-
-                @Override
-                public void onOutputFormatChanged(MediaCodec c, MediaFormat format) {
-                    Log.i(TAG, "video format " + format);
-                    muxer.addTrack(true, format);
-                }
-            }, enc);
-            videoCodec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
-            codecInput = videoCodec.createInputSurface();
-            videoCodec.start();
-            Log.i(TAG, "encoder " + videoCodec.getName());
-
-            // the HLG/BT.2020 surface tag is only for the log file; Rec.709 uses the default
-            int[] attrs = hlg && hlgColorspace
-                    ? new int[]{EGL_GL_COLORSPACE_KHR, EGL_GL_COLORSPACE_BT2020_HLG_EXT, EGL14.EGL_NONE}
-                    : new int[]{EGL14.EGL_NONE};
-            encoderSurface = EGL14.eglCreateWindowSurface(display, config, codecInput, attrs, 0);
-            if (encoderSurface == EGL14.EGL_NO_SURFACE) {
-                encoderSurface = EGL14.eglCreateWindowSurface(display, config, codecInput,
-                        new int[]{EGL14.EGL_NONE}, 0);
-            }
             // One time base for picture and sound; frames captured before it are skipped.
             recordBaseNs = SystemClock.elapsedRealtimeNanos();
+            startRetries = 0;
+            startRequested = false;
             if (vision != null) vision.reset();
-            // keep the live view's exposure running into the clip; otherwise start from the HAL's
-            if (ae != null && ispViewfinder) ae.reset();
-            if (noise != null) noise.reset();
+            // Hand over from the HAL AE at the exposure the viewfinder is already using. The old
+            // code reset the controller here, which made the first second of every clip dark.
+            if (ae != null && ispViewfinder) {
+                TotalCaptureResult r = latestResult;
+                Long exp = r == null ? null : r.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+                Integer iso = r == null ? null : r.get(CaptureResult.SENSOR_SENSITIVITY);
+                Long ts = r == null ? null : r.get(CaptureResult.SENSOR_TIMESTAMP);
+                if (exp != null && iso != null && exp > 0 && iso > 0) ae.seed(exp, iso, ts == null ? 0 : ts);
+                else ae.reset();
+            }
             if (stab != null) stab.enabled = eis;
-            streamRaw(true);
-            audio = new AudioEncoder(muxer, recordBaseNs);
+            // Audio and video share the same time base. Starting audio first also gives the muxer
+            // its second track sooner, so the first video samples are not held back.
+            audio = new AudioEncoder(m, recordBaseNs);
             audio.start();
+            recording = true;
+            streamRaw(true);
             // Sidecars for offline analysis (OIS detection, gyro/camera clock offset, shake score),
             // test builds only: they cost storage.
             if (sidecars) {
@@ -2159,19 +2302,209 @@ final class Engine {
                 vl.write("t_ns,meas_dy,gyro_dy,resid_dy,used,path_y\n");
                 vision.log = vl;
             }
-            recording = true;
-            Log.i(TAG, "recording to " + outputPath + " eis=" + eis);
+            Log.i(TAG, "recording to " + outputPath + " eis=" + eis + " (prewarmed)");
             Listener l = listener;
             if (l != null) l.onRecordingChanged(true);
         } catch (Exception e) {
             Log.e(TAG, "startRecording", e);
+            startRequested = false;
+            recording = false;
+            if (muxer != null) {
+                muxer.end(true);
+                muxer = null;
+            }
         }
     }
 
+    private void retryStart() {
+        if (!startRequested) return;
+        if (startRetries++ < 25) {
+            gl.postDelayed(() -> {
+                if (startRequested && !recording) startRecording();
+            }, 80);
+        } else {
+            startRetries = 0;
+            startRequested = false;
+            Log.w(TAG, "record start gave up waiting for the encoder");
+        }
+    }
+
+    /** Builds the encoder format for the current output settings. */
+    private MediaFormat videoFormat() {
+        boolean hlg = recordLog && logCurve == ColorSpaces.HLG;
+        MediaFormat f = MediaFormat.createVideoFormat(setup.mime, setup.outW, setup.outH);
+        f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        f.setInteger(MediaFormat.KEY_BIT_RATE, setup.bitrate);
+        f.setInteger(MediaFormat.KEY_BITRATE_MODE, setup.bitrateMode);
+        f.setInteger(MediaFormat.KEY_FRAME_RATE, setup.fps);
+        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL, 30f / setup.fps);
+        f.setInteger(MediaFormat.KEY_PROFILE, setup.tenBit ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
+                : MediaCodecInfo.CodecProfileLevel.AVCProfileHigh);
+        // Rec.709 look: BT.709. Log: wide-gamut container tags as cinema cameras / the
+        // reference app write them (graders interpret log by name). HLG: BT.2100 HLG.
+        f.setInteger(MediaFormat.KEY_COLOR_STANDARD,
+                recordLog ? MediaFormat.COLOR_STANDARD_BT2020 : MediaFormat.COLOR_STANDARD_BT709);
+        f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, hlg ? MediaFormat.COLOR_TRANSFER_HLG
+                : MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+        f.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+        f.setInteger(MediaFormat.KEY_PRIORITY, 0);
+        return f;
+    }
+
+    /** One encoder sink, so a late EOS callback can never end the next clip's muxer. */
+    private static final class VideoSink {
+        Muxer muxer;
+        MediaFormat format;
+    }
+
+    private VideoSink sink;
+
+    /**
+     * Creates, configures and starts the encoder while the user is still framing. The input
+     * surface and its EGL window surface live as long as the encoder, so pressing record no
+     * longer pays the ~1 s MediaCodec start.
+     */
+    private void prewarmEncoder() {
+        if (released || recording || encoderReady || encoderPreparing || encoderReleasing
+                || setup == null || display == EGL14.EGL_NO_DISPLAY) return;
+        encoderPreparing = true;
+        lastPrewarmAttempt = SystemClock.elapsedRealtime();
+        MediaCodec codec = null;
+        Surface input = null;
+        EGLSurface es = EGL14.EGL_NO_SURFACE;
+        try {
+            final VideoSink s = new VideoSink();
+            MediaFormat f = videoFormat();
+            codec = MediaCodec.createByCodecName(setup.encoderName);
+            codec.setCallback(new MediaCodec.Callback() {
+                @Override
+                public void onInputBufferAvailable(MediaCodec c, int i) {
+                }
+
+                @Override
+                public void onOutputBufferAvailable(MediaCodec c, int i, MediaCodec.BufferInfo info) {
+                    Muxer m = s.muxer;
+                    if (m != null) m.write(true, c.getOutputBuffer(i), info);
+                    c.releaseOutputBuffer(i, false);
+                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                        try {
+                            c.stop();
+                        } catch (Exception ignored) {
+                        }
+                        c.release();
+                        Muxer end = s.muxer;
+                        s.muxer = null;
+                        if (videoCodec == c) videoCodec = null;
+                        encoderReleasing = false;
+                        if (end != null) end.end(true);
+                        if (!released) gl.post(Engine.this::prewarmEncoder);
+                    }
+                }
+
+                @Override
+                public void onError(MediaCodec c, MediaCodec.CodecException e) {
+                    Log.e(TAG, "video codec", e);
+                    encoderReleasing = false;
+                }
+
+                @Override
+                public void onOutputFormatChanged(MediaCodec c, MediaFormat format) {
+                    Log.i(TAG, "video format " + format);
+                    s.format = format;
+                    Muxer m = s.muxer;
+                    if (m != null) m.addTrack(true, format);
+                }
+            }, enc);
+            codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+            input = codec.createInputSurface();
+            boolean hlg = recordLog && logCurve == ColorSpaces.HLG;
+            // the HLG/BT.2020 surface tag is only for the log file; Rec.709 uses the default
+            int[] attrs = hlg && hlgColorspace
+                    ? new int[]{EGL_GL_COLORSPACE_KHR, EGL_GL_COLORSPACE_BT2020_HLG_EXT, EGL14.EGL_NONE}
+                    : new int[]{EGL14.EGL_NONE};
+            es = EGL14.eglCreateWindowSurface(display, config, input, attrs, 0);
+            if (es == EGL14.EGL_NO_SURFACE && hlg) {
+                es = EGL14.eglCreateWindowSurface(display, config, input, new int[]{EGL14.EGL_NONE}, 0);
+            }
+            if (es == EGL14.EGL_NO_SURFACE) throw new IllegalStateException("encoder EGL surface");
+            codec.start();
+            videoCodec = codec;
+            codecInput = input;
+            encoderSurface = es;
+            sink = s;
+            encoderReady = true;
+            Log.i(TAG, "encoder prewarmed " + codec.getName());
+        } catch (Exception e) {
+            Log.e(TAG, "prewarmEncoder", e);
+            if (es != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, es);
+            if (codec != null) {
+                try {
+                    codec.stop();
+                } catch (Exception ignored) {
+                }
+                codec.release();
+            }
+            if (input != null) input.release();
+            encoderReady = false;
+        } finally {
+            encoderPreparing = false;
+        }
+    }
+
+    /** Drops an unused prewarmed encoder (output look changed) or leftover one at release. */
+    private void discardEncoder() {
+        encoderReady = false;
+        encoderReleasing = false;
+        MediaCodec c = videoCodec;
+        videoCodec = null;
+        if (c != null) {
+            try {
+                c.stop();
+            } catch (Exception ignored) {
+            }
+            try {
+                c.release();
+            } catch (Exception ignored) {
+            }
+        }
+        if (encoderSurface != EGL14.EGL_NO_SURFACE) {
+            EGL14.eglDestroySurface(display, encoderSurface);
+            encoderSurface = EGL14.EGL_NO_SURFACE;
+        }
+        Surface in = codecInput;
+        codecInput = null;
+        if (in != null) in.release();
+        VideoSink s = sink;
+        sink = null;
+        if (s != null) s.muxer = null;
+    }
+
+    /** Cuts the clip now; the pipeline drains the frames already in flight, then finalizes. */
     private void stopRecording() {
+        if (!recording || stopping) return;
+        stopping = true;
+        stopBaseNs = SystemClock.elapsedRealtimeNanos();
+        // Audio ends at the cut, video a moment later once its last in-flight frame is here.
+        AudioEncoder a = audio;
+        audio = null;
+        if (a != null) a.stop();
+        Listener l = listener;
+        if (l != null) l.onRecordingChanged(false);
+        gl.postDelayed(this::finishStop, 700);
+    }
+
+    private void finishStop() {
+        if (!stopping) return;
+        stopping = false;
+        stopBaseNs = 0;
         // Frames still waiting for look-ahead are rendered with whatever future is known.
-        while (!queue.isEmpty()) processStabilized(queue.poll());
+        int queuedAtStop = queue.size();
+        long encodedAtStop = statEncoded;
+        flushStabilizerQueue();
+        Log.i(TAG, "stop flush queued=" + queuedAtStop + " encoded=" + (statEncoded - encodedAtStop));
         recording = false;
+        startRequested = false;
+        encoderReady = false;
         if (ae != null && ispViewfinder) ae.reset();   // the viewfinder goes back to the HAL's AE
         if (noise != null) noise.reset();
         streamRaw(false);
@@ -2181,9 +2514,32 @@ final class Engine {
             EGL14.eglDestroySurface(display, encoderSurface);
             encoderSurface = EGL14.EGL_NO_SURFACE;
         }
-        videoCodec.signalEndOfInputStream();
-        audio.stop();
-        codecInput.release();
+        MediaCodec c = videoCodec;
+        if (c != null) {
+            encoderReleasing = true;
+            try {
+                c.signalEndOfInputStream();
+            } catch (Exception e) {
+                Log.e(TAG, "signalEndOfInputStream", e);
+                encoderReleasing = false;
+                videoCodec = null;
+                try {
+                    c.stop();
+                } catch (Exception ignored) {
+                }
+                c.release();
+            }
+        }
+        if (audio != null) audio.stop();
+        Surface in = codecInput;
+        codecInput = null;
+        if (in != null) in.release();
+        if (!encoderReleasing) {
+            Muxer m = muxer;
+            muxer = null;
+            if (m != null) m.end(true);
+            if (!released) gl.postDelayed(this::prewarmEncoder, 300);
+        }
         gyro.setLog(null);
         if (vision != null && vision.log != null) {
             java.io.Writer vl = vision.log;
@@ -2203,8 +2559,6 @@ final class Engine {
             frameLog = null;
         }
         Log.i(TAG, "stopped recording " + outputPath);
-        Listener l = listener;
-        if (l != null) l.onRecordingChanged(false);
     }
 
     /**
@@ -2217,7 +2571,12 @@ final class Engine {
         java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
         gl.post(() -> {
             try {
-                if (recording) stopRecording();
+                if (recording) {
+                    stopRecording();
+                    finishStop();
+                }
+                discardEncoder();
+                startRequested = false;
                 for (Pending p : queue) p.img.close();
                 queue.clear();
                 if (gyro != null) gyro.stop();

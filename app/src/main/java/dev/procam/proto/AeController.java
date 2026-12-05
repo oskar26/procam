@@ -129,6 +129,31 @@ final class AeController {
     }
 
     /**
+     * Takes over from the HAL with the exposure the viewfinder is already using. Without this
+     * the first RAW frames would start from the default spring state and the first second of a
+     * clip would visibly ramp out of the dark.
+     */
+    void seed(long exposureNs, int iso, long sensorTsNs) {
+        if (exposureNs <= 0 || iso <= 0) {
+            reset();
+            return;
+        }
+        started = true;
+        ev = Math.log(exposureNs * (double) iso) / Math.log(2);
+        vel = 0;
+        target = ev;
+        pendingSince = -1;
+        lastT = sensorTsNs > 0 ? sensorTsNs / 1e9 : -1;
+        liftEv = 0;
+        hCount = 0;
+        hHead = -1;
+        if (sensorTsNs > 0) record(sensorTsNs, ev);
+        split(ev - 0.15);
+        calm = false;
+        calmSince = -1;
+    }
+
+    /**
      * One metered frame.
      *
      * @param t        frame time (s)

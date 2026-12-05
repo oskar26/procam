@@ -39,6 +39,7 @@ final class Gyro implements SensorEventListener, OrientationSource {
     private final double[] cur = {1, 0, 0, 0};
     private int samples;
     private long rateStart;
+    private boolean started;
     // While recording: raw camera-frame rates for offline analysis (t_ns, wx, wy, wz rad/s).
     private java.io.Writer log;
 
@@ -90,6 +91,8 @@ final class Gyro implements SensorEventListener, OrientationSource {
     }
 
     void start() {
+        if (started) return;
+        started = true;
         thread.start();
         Sensor s = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
         if (s == null) {
@@ -102,6 +105,8 @@ final class Gyro implements SensorEventListener, OrientationSource {
     }
 
     void stop() {
+        if (!started) return;
+        started = false;
         sm.unregisterListener(this);
         thread.quitSafely();
     }

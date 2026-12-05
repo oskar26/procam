@@ -59,6 +59,9 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         /** A lens (camera id) was chosen from the lens picker. */
         void onLens(String id);
 
+        /** Zoom ratio of the logical camera (0.6, 1, 3.9, ...), from a chip or a pinch. */
+        void onZoom(float ratio);
+
         /** The bars' sizes: the picture is drawn in the space they leave. */
         void onPadding(int left, int right, int bottom);
     }
@@ -102,6 +105,17 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private java.util.List<DeviceSetup.Lens> lenses = new java.util.ArrayList<>();
     private String lensId;
     private boolean lensMenu;
+    // zoom slider
+    private float[] zoomPresets = {1f};
+    private String[] zoomLabels = {"1×"};
+    private float zoom = 1f, zoomMin = 0.6f, zoomMax = 10f;
+    private float pinchStartZoom, pinchStartDist;
+    private boolean pinching, zoomDragging;
+    private float zoomTrackL, zoomTrackR, zoomTrackY;
+    private int zoomNearPreset = -1;
+    private long zoomSentAt;
+    private final Spring zoomSlide = new Spring(0.32, 0.86, 0.34);
+    private final Spring zoomThumb = new Spring(0.22, 0.7, 1);
     private final Spring cover = new Spring(0.32, 1, 1);          // loading cover over the picture
     private final Spring levelAlpha = new Spring(0.3, 1, 0);
     private String hudText, switchLabel;
@@ -128,7 +142,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     private static final int T_LIVE = 0, T_LOCK = 1, T_STAB = 2, T_NR = 3, T_TONE = 4,
             B_SHUTTER = 5, B_GALLERY = 6, B_SETTINGS = 7, B_LOOK = 8, B_RES = 9, B_FPS = 10, B_LENS = 11,
-            MENU_ROW = 200, PICTURE = 100;
+            ZOOM_CHIP = 300, ZOOM_SLIDER = 400, MENU_ROW = 200, PICTURE = 100;
     private static final String[] TILE_LABELS = {"LIVE", "AE/AF", "STAB", "NR", "TONE"};
 
     CameraUi(Context c, Callbacks cb) {
@@ -182,6 +196,34 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         lenses = list;
         lensId = current;
         invalidate();
+    }
+
+    void setZoomPresets(float[] presets, String[] labels, float current, float min, float max) {
+        if (presets != null && presets.length > 0) {
+            zoomPresets = presets;
+            zoomLabels = labels != null && labels.length == presets.length ? labels : null;
+        }
+        zoomMin = Math.max(0.1f, min);
+        zoomMax = Math.max(zoomMin + 0.01f, max);
+        zoom = Math.max(zoomMin, Math.min(zoomMax, current));
+        zoomSlide.snap(zoomPos(zoom));
+        invalidate();
+    }
+
+    void setZoom(float current) {
+        zoom = Math.max(zoomMin, Math.min(zoomMax, current));
+        zoomSlide.snap(zoomPos(zoom));
+        invalidate();
+    }
+
+    private float zoomPos(float ratio) {
+        if (zoomMax <= zoomMin) return 0;
+        return (float) (Math.log(ratio / zoomMin) / Math.log(zoomMax / zoomMin));
+    }
+
+    private float posZoom(float t) {
+        t = Math.max(0, Math.min(1, t));
+        return (float) (zoomMin * Math.pow(zoomMax / zoomMin, t));
     }
 
     private DeviceSetup.Lens currentLens() {
@@ -343,6 +385,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         if (histOn && readout != null) drawHistogram(c, pic);
         drawTiles(c);
         drawRight(c);
+        drawZoomSlider(c, pic);
         drawLensMenu(c);
         if (recording) postInvalidateDelayed(250);
     }
@@ -783,9 +826,128 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         c.restore();
     }
 
+    /** Zoom slider: drag the track, tap a lens stop, or pinch anywhere on the picture. */
+    private void drawZoomSlider(Canvas c, RectF pic) {
+        if (zoomPresets.length < 2 || isSwitching()) return;
+        float w = Math.min(pic.width() - 40 * dp, 320 * dp), h = 46 * dp;
+        RectF bar = new RectF(pic.centerX() - w / 2, pic.top + 12 * dp,
+                pic.centerX() + w / 2, pic.top + 12 * dp + h);
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xCC161618);
+        c.drawRoundRect(bar, h / 2, h / 2, p);
+        zoomTrackL = bar.left + 22 * dp;
+        zoomTrackR = bar.right - 22 * dp;
+        zoomTrackY = bar.top + 18 * dp;
+
+        float t = Math.max(0, Math.min(1, zoomSlide.f()));
+        float thumbX = zoomTrackL + (zoomTrackR - zoomTrackL) * t;
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeWidth(3 * dp);
+        p.setColor(0x40FFFFFF);
+        c.drawLine(zoomTrackL, zoomTrackY, zoomTrackR, zoomTrackY, p);
+        p.setColor(YELLOW);
+        c.drawLine(zoomTrackL, zoomTrackY, thumbX, zoomTrackY, p);
+
+        value.setTextAlign(Paint.Align.CENTER);
+        for (int k = 0; k < zoomPresets.length; k++) {
+            float px = zoomTrackL + (zoomTrackR - zoomTrackL) * zoomPos(zoomPresets[k]);
+            boolean on = Math.abs(zoom - zoomPresets[k]) < 0.06f;
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(on ? YELLOW : 0x99FFFFFF);
+            c.drawCircle(px, zoomTrackY, (on ? 2.6f : 2f) * dp, p);
+            value.setTextSize(10 * dp);
+            value.setColor(on ? YELLOW : 0xB3FFFFFF);
+            String label = zoomLabels != null ? zoomLabels[k] : "1×";
+            c.drawText(label, px, bar.top + 38 * dp, value);
+        }
+
+        float tr = 8.5f * dp * Math.max(0.7f, zoomThumb.f());
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFFFFFFFF);
+        c.drawCircle(thumbX, zoomTrackY, tr + 1.5f * dp, p);
+        p.setColor(YELLOW);
+        c.drawCircle(thumbX, zoomTrackY, tr, p);
+
+        boolean exact = false;
+        for (float z : zoomPresets) if (Math.abs(zoom - z) < 0.06f) exact = true;
+        if (zoomDragging || !exact) {
+            String text = formatZoom(posZoom(zoomSlide.f()));
+            value.setTextSize(13 * dp);
+            float tw = value.measureText(text) + 20 * dp;
+            float tx = Math.max(bar.left + tw / 2, Math.min(bar.right - tw / 2, thumbX));
+            float by = bar.bottom + 4 * dp;
+            RectF bubble = new RectF(tx - tw / 2, by, tx + tw / 2, by + 24 * dp);
+            p.setColor(0xF2FFD60A);
+            c.drawRoundRect(bubble, bubble.height() / 2, bubble.height() / 2, p);
+            value.setColor(0xFF000000);
+            c.drawText(text, bubble.centerX(), bubble.centerY() + 4.5f * dp, value);
+        }
+        value.setColor(WHITE);
+    }
+
+    private static String formatZoom(float z) {
+        if (z >= 9.95f) return "10×";
+        return (Math.round(z * 10) / 10f) + "×";
+    }
+
+    private int zoomHit(float x, float y, RectF pic) {
+        if (zoomPresets.length < 2 || isSwitching()) return -1;
+        float w = Math.min(pic.width() - 40 * dp, 320 * dp), h = 46 * dp;
+        RectF bar = new RectF(pic.centerX() - w / 2, pic.top + 12 * dp,
+                pic.centerX() + w / 2, pic.top + 12 * dp + h);
+        if (!bar.contains(x, y)) return -1;
+        // the stop labels at the bottom take a tap; anywhere else is the track
+        if (y > bar.top + 26 * dp) {
+            float tl = bar.left + 22 * dp, tr = bar.right - 22 * dp;
+            for (int k = 0; k < zoomPresets.length; k++) {
+                float px = tl + (tr - tl) * zoomPos(zoomPresets[k]);
+                if (Math.abs(x - px) < 26 * dp) return ZOOM_CHIP + k;
+            }
+        }
+        return ZOOM_SLIDER;
+    }
+
+    private void zoomFromX(float x) {
+        float t = (x - zoomTrackL) / (zoomTrackR - zoomTrackL);
+        float z = posZoom(t);
+        zoom = z;
+        zoomSlide.snap(zoomPos(z));
+        int near = nearestPreset(z);
+        if (near != zoomNearPreset) {
+            zoomNearPreset = near;
+            if (near >= 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - zoomSentAt > 45) {
+            zoomSentAt = now;
+            cb.onZoom(z);
+        }
+        invalidate();
+    }
+
+    private int nearestPreset(float z) {
+        int best = -1;
+        float bd = 1f;
+        float p = zoomPos(z);
+        for (int k = 0; k < zoomPresets.length; k++) {
+            float d = Math.abs(p - zoomPos(zoomPresets[k]));
+            if (d < bd) { bd = d; best = k; }
+        }
+        return bd < 0.06f ? best : -1;
+    }
+
+    private void snapZoom() {
+        int k = nearestPreset(zoom);
+        float target = k >= 0 ? zoomPresets[k] : zoom;
+        zoomSlide.to(zoomPos(target));
+        zoomNearPreset = k;
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        kick();
+    }
+
     /** The lens picker: one row per lens - name, 35 mm equivalent, real focal length. */
-    private void drawLensMenu(Canvas c) {
-        float a = Math.max(0, Math.min(1, lensMenuA.f()));
+    private void drawLensMenu(Canvas c) {        float a = Math.max(0, Math.min(1, lensMenuA.f()));
         if (a < 0.01f || lenses.isEmpty()) return;
         RectF first = menuRow(0), last = menuRow(lenses.size() - 1);
         RectF box = new RectF(first.left, first.top, first.right, last.bottom);
@@ -858,12 +1020,21 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             cr.inset(-4 * dp, -8 * dp);
             if (cr.contains(x, y)) return k == R_RES ? B_RES : B_FPS;
         }
-        if (picture().contains(x, y)) return PICTURE;
+        RectF pic = picture();
+        int z = zoomHit(x, y, pic);
+        if (z >= 0) return z;
+        if (pic.contains(x, y)) return PICTURE;
         return -1;
     }
 
     private static boolean near(float x, float y, float cx, float cy, float r) {
         return (x - cx) * (x - cx) + (y - cy) * (y - cy) < r * r;
+    }
+
+    private static float spacing(MotionEvent e) {
+        if (e.getPointerCount() < 2) return 0;
+        float dx = e.getX(0) - e.getX(1), dy = e.getY(0) - e.getY(1);
+        return (float) Math.hypot(dx, dy);
     }
 
     @Override
@@ -875,7 +1046,13 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 downY = y;
                 longFired = false;
                 dragBias = false;
+                pinching = false;
                 pressed = hit(x, y);
+                zoomDragging = pressed == ZOOM_SLIDER;
+                if (zoomDragging) {
+                    zoomThumb.snap(1.5);
+                    zoomFromX(x);
+                }
                 if (pressed == B_SHUTTER) shutterPress.to(0.9);
                 else if (pressed >= 0 && pressed < press.length) press[pressed].to(0.88);
                 if (pressed == PICTURE) {
@@ -885,7 +1062,45 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 kick();
                 return true;
             }
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                if (ev.getPointerCount() == 2 && (pressed == PICTURE || pressed == ZOOM_CHIP
+                        || pressed == ZOOM_SLIDER
+                        || (pressed >= ZOOM_CHIP && pressed < ZOOM_CHIP + zoomPresets.length))) {
+                    pinching = true;
+                    zoomDragging = false;
+                    zoomThumb.to(1);
+                    pinchStartDist = spacing(ev);
+                    pinchStartZoom = zoom;
+                    removeCallbacks(longPress);
+                }
+                return true;
+            }
+            case MotionEvent.ACTION_POINTER_UP: {
+                if (pinching) {
+                    pinching = false;
+                    pressed = -1;
+                }
+                return true;
+            }
             case MotionEvent.ACTION_MOVE: {
+                if (pinching && ev.getPointerCount() >= 2) {
+                    float d = spacing(ev);
+                    if (pinchStartDist > 1 && d > 1 && zoomPresets.length > 0) {
+                        float lo = zoomMin, hi = zoomMax;
+                        float z = Math.max(lo, Math.min(hi, pinchStartZoom * d / pinchStartDist));
+                        if (Math.abs(z - zoom) > 0.01f) {
+                            zoom = z;
+                            zoomSlide.snap(zoomPos(z));
+                            cb.onZoom(z);
+                            invalidate();
+                        }
+                    }
+                    return true;
+                }
+                if (zoomDragging) {
+                    zoomFromX(x);
+                    return true;
+                }
                 if (pressed == PICTURE && focusPx >= 0 && focusAlpha.f() > 0.05f
                         && Math.abs(y - downY) > 10 * dp && Math.abs(y - downY) > Math.abs(x - downX)) {
                     removeCallbacks(longPress);
@@ -907,12 +1122,24 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 shutterPress.to(1);
                 for (Spring s : press) s.to(1);
                 kick();
-                if (ev.getActionMasked() == MotionEvent.ACTION_CANCEL) return true;
+                if (ev.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                    zoomDragging = false;
+                    zoomThumb.to(1);
+                    return true;
+                }
+                if (zoomDragging) {
+                    zoomDragging = false;
+                    zoomThumb.to(1);
+                    snapZoom();
+                    return true;
+                }
                 if (b == PICTURE) {
                     if (!dragBias && !longFired) focusTap(x, y, false);
                     dragBias = false;
                 } else if (b == -3) {
                     setLensMenu(false);
+                } else if (b >= ZOOM_CHIP) {
+                    if (hit(x, y) == b) click(b);
                 } else if (b >= MENU_ROW && hit(x, y) == b) {
                     DeviceSetup.Lens l = lenses.get(b - MENU_ROW);
                     setLensMenu(false);
@@ -948,6 +1175,17 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private void click(int b) {
         if (isSwitching() && b != B_GALLERY) return;   // camera restarting
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        if (b >= ZOOM_CHIP) {
+            int k = b - ZOOM_CHIP;
+            if (k >= 0 && k < zoomPresets.length) {
+                zoomNearPreset = k;
+                zoomSlide.to(zoomPos(zoomPresets[k]));
+                zoomThumb.snap(1.35);
+                zoomThumb.to(1);
+                kick();
+            }
+            return;
+        }
         switch (b) {
             case B_SHUTTER: cb.onShutter(); break;
             case B_GALLERY: cb.onGallery(); break;
@@ -1009,6 +1247,17 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         moving |= lensMenuA.step(dt);
         moving |= cover.step(dt);
         moving |= levelAlpha.step(dt);
+        boolean zoomMoving = zoomSlide.step(dt);
+        moving |= zoomMoving;
+        moving |= zoomThumb.step(dt);
+        if (!zoomDragging && Math.abs(posZoom(zoomSlide.f()) - zoom) > 0.004f) {
+            long now = SystemClock.uptimeMillis();
+            if (!zoomMoving || now - zoomSentAt > 55) {
+                zoomSentAt = now;
+                zoom = posZoom(zoomSlide.f());
+                cb.onZoom(zoom);
+            }
+        }
         invalidate();
         boolean focusTimer = focusAlpha.value > 0.01 && SystemClock.elapsedRealtime() - focusShownAt < 5600;
         if (moving || focusTimer) {

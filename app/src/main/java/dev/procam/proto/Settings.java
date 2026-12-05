@@ -2,6 +2,7 @@ package dev.procam.proto;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.hardware.camera2.CaptureRequest;
 
 /**
  * Everything the user can change, persisted. Options that need a new camera / encoder setup
@@ -19,15 +20,35 @@ final class Settings {
     static final String[] CODEC_NAMES = {"Auto", "HEVC 10-bit", "H.264 8-bit"};
     static final String[] GRAIN_NAMES = {"Natural", "Fine", "Clean"};
     static final float[] GRAIN = {0.35f, 0.2f, 0.08f};
+    static final String[] DENOISE_NAMES = {"Light", "Balanced", "Strong"};
     static final String[] FLICKER_NAMES = {"50 Hz", "60 Hz"};
+    static final String[] MANUAL_ISO_NAMES = {"100", "200", "400", "800", "1600", "3200"};
+    static final int[] MANUAL_ISO = {100, 200, 400, 800, 1600, 3200};
+    static final String[] MANUAL_SHUTTER_NAMES = {"1/24", "1/30", "1/48", "1/60", "1/120", "1/250", "1/500"};
+    static final long[] MANUAL_SHUTTER_NS = {41_666_667L, 33_333_333L, 20_833_333L, 16_666_667L,
+            8_333_333L, 4_000_000L, 2_000_000L};
+    static final String[] WB_NAMES = {"Auto", "Daylight", "Cloudy", "Shade", "Tungsten", "Fluorescent"};
+    static final int[] WB_MODES = {CaptureRequest.CONTROL_AWB_MODE_AUTO,
+            CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
+            CaptureRequest.CONTROL_AWB_MODE_SHADE, CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT,
+            CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT};
+    static final String[] FOCUS_NAMES = {"Auto", "∞", "2 m", "1 m", "0.5 m"};
+    static final float[] FOCUS_DIOPTERS = {-1f, 0f, 0.5f, 1f, 2f};
 
     // restart-level
     int res, aspect, fps, bitrate = 1, codec;
     // live
     boolean log, nr = true, eis = true, tone = true, filmShutter = true, live, monitor709 = true, grid,
             histogram = true, audioMeter = true;
-    int logProfile, gamut = -1, grain, flicker;
+    // power
+    boolean screenOffRecord = true;   // keep recording when the display turns off / app is backgrounded
+    boolean batterySaver;             // fewer preview frames, no RAW stream behind the viewfinder
+    // manual exposure / color
+    boolean manualExposure;
+    int manualIso = 2, manualShutter = 3, wb = 0, manualFocus = 0;
+    int logProfile, gamut = -1, grain, flicker, denoise = 1;
     String camera = "";   // lens (camera id); "" = automatic (the main back camera)
+    float zoom = 1f;      // CONTROL_ZOOM_RATIO, 1 = main lens
 
     private final SharedPreferences prefs;
 
@@ -48,11 +69,20 @@ final class Settings {
         grid = prefs.getBoolean("grid", false);
         histogram = prefs.getBoolean("histogram", true);
         audioMeter = prefs.getBoolean("audioMeter", true);
+        screenOffRecord = prefs.getBoolean("screenOffRecord", true);
+        batterySaver = prefs.getBoolean("batterySaver", false);
+        manualExposure = prefs.getBoolean("manualExposure", false);
+        manualIso = clamp(prefs.getInt("manualIso", 2), MANUAL_ISO.length);
+        manualShutter = clamp(prefs.getInt("manualShutter", 3), MANUAL_SHUTTER_NS.length);
+        wb = clamp(prefs.getInt("wb", 0), WB_NAMES.length);
+        manualFocus = clamp(prefs.getInt("manualFocus", 0), FOCUS_NAMES.length);
         logProfile = clamp(prefs.getInt("logProfile", 0), ColorSpaces.LOG_PROFILES.length);
         gamut = Math.max(-1, Math.min(ColorSpaces.GAMUTS.length - 1, prefs.getInt("gamut", -1)));
         grain = clamp(prefs.getInt("grain", 0), GRAIN.length);
+        denoise = clamp(prefs.getInt("denoise", 1), DENOISE_NAMES.length);
         flicker = clamp(prefs.getInt("flicker", defaultFlicker()), FLICKER_NAMES.length);
         camera = prefs.getString("camera", "");
+        zoom = prefs.getFloat("zoom", 1f);
     }
 
     void save() {
@@ -62,6 +92,11 @@ final class Settings {
                 .putBoolean("monitor709", monitor709).putBoolean("grid", grid)
                 .putBoolean("histogram", histogram).putBoolean("audioMeter", audioMeter).putInt("logProfile", logProfile)
                 .putInt("gamut", gamut).putInt("grain", grain).putInt("flicker", flicker)
+                .putInt("denoise", denoise)
+                .putBoolean("screenOffRecord", screenOffRecord).putBoolean("batterySaver", batterySaver)
+                .putBoolean("manualExposure", manualExposure).putInt("manualIso", manualIso)
+                .putInt("manualShutter", manualShutter).putInt("wb", wb).putInt("manualFocus", manualFocus)
+                .putFloat("zoom", zoom)
                 .putString("camera", camera).apply();
     }
 
@@ -96,6 +131,11 @@ final class Settings {
 
     int fpsValue() {
         return FPS[fps];
+    }
+
+    /** Manual shutter, capped to the frame time so the sensor never runs slower than the stream. */
+    long manualShutterNs() {
+        return Math.min(MANUAL_SHUTTER_NS[manualShutter], 1_000_000_000L / fpsValue());
     }
 
     ColorSpaces.Profile profile() {

@@ -36,13 +36,20 @@ final class DeviceSetup {
         final String id, name;
         final boolean front;
         final float focalMm, equivMm;
+        /** Zoom ratio to apply on the logical camera for this optical lens (1 for a plain camera). */
+        final float zoom;
 
         Lens(String id, String name, boolean front, float focalMm, float equivMm) {
+            this(id, name, front, focalMm, equivMm, 1f);
+        }
+
+        Lens(String id, String name, boolean front, float focalMm, float equivMm, float zoom) {
             this.id = id;
             this.name = name;
             this.front = front;
             this.focalMm = focalMm;
             this.equivMm = equivMm;
+            this.zoom = zoom;
         }
 
         String label() {
@@ -91,13 +98,61 @@ final class DeviceSetup {
         for (Lens l : back) if (main == null || Math.abs(l.equivMm - 26) < Math.abs(main.equivMm - 26)) main = l;
         java.util.List<Lens> out = new java.util.ArrayList<>();
         for (Lens l : back) {
+            // A logical multi-camera exposes its optical lenses through zoom ratios. Offer each
+            // physical lens as its own entry, so ultra-wide / wide / telephoto are all reachable
+            // even when Android lists only the logical camera.
+            java.util.List<Lens> virtual = virtualLenses(cm, l);
+            if (virtual != null) {
+                out.addAll(virtual);
+                continue;
+            }
             float r = main == null ? 1 : l.equivMm / main.equivMm;
             String n = l == main ? "Wide" : r < 0.85f ? "Ultra Wide" : r > 1.5f ? "Telephoto" : "Wide";
             out.add(new Lens(l.id, n, false, l.focalMm, l.equivMm));
         }
         out.addAll(frontL);
-        for (Lens l : out) Log.i(TAG, "lens " + l.id + ": " + l.name + " " + l.label() + " (" + l.focalMm + " mm)");
+        for (Lens l : out) Log.i(TAG, "lens " + l.id + ": " + l.name + " " + l.label() + " (" + l.focalMm + " mm) zoom " + l.zoom);
         return out;
+    }
+
+    /** Back logical camera -> one entry per physical lens; null when it is a plain camera. */
+    private static java.util.List<Lens> virtualLenses(CameraManager cm, Lens base) {
+        try {
+            CameraCharacteristics c = cm.getCameraCharacteristics(base.id);
+            java.util.Set<String> phys = c.getPhysicalCameraIds();
+            android.util.Range<Float> zr = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+            if (phys.size() < 2 || zr == null || base.front) return null;
+            java.util.List<Lens> list = new java.util.ArrayList<>();
+            for (String pid : phys) {
+                CameraCharacteristics pc = cm.getCameraCharacteristics(pid);
+                float eq = equivalent(pc);
+                if (eq <= 0) continue;
+                float ratio = eq / base.equivMm;
+                if (ratio < zr.getLower() * 0.98f || ratio > zr.getUpper() * 1.02f) continue;
+                float[] fl = pc.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+                float focal = fl != null && fl.length > 0 ? fl[0] : base.focalMm;
+                list.add(new Lens(base.id + "@" + Math.round(ratio * 100), "", false, focal, eq,
+                        Math.round(ratio * 100) / 100f));
+            }
+            boolean hasOne = false;
+            for (Lens l : list) if (Math.abs(l.zoom - 1f) < 0.06f) hasOne = true;
+            if (!hasOne) list.add(new Lens(base.id + "@100", "", false, base.focalMm, base.equivMm, 1f));
+            if (list.isEmpty()) return null;
+            list.sort((a, b) -> Float.compare(a.equivMm, b.equivMm));
+            Lens mainL = null;
+            for (Lens l : list)
+                if (mainL == null || Math.abs(l.equivMm - 26) < Math.abs(mainL.equivMm - 26)) mainL = l;
+            java.util.List<Lens> out = new java.util.ArrayList<>();
+            for (Lens l : list) {
+                float r = mainL == null ? 1 : l.equivMm / mainL.equivMm;
+                String n = l == mainL ? "Wide" : r < 0.85f ? "Ultra Wide" : r > 1.5f ? "Telephoto" : "Wide";
+                out.add(new Lens(l.id, n, false, l.focalMm, l.equivMm, l.zoom));
+            }
+            return out;
+        } catch (Exception e) {
+            Log.w(TAG, "virtual lenses for " + base.id + ": " + e);
+            return null;
+        }
     }
     CameraCharacteristics chars;
     int rawFormat;          // ImageFormat.RAW10 / RAW12 / RAW_SENSOR
@@ -120,6 +175,21 @@ final class DeviceSetup {
     int activeW, activeH;   // active array, for focus / metering regions
     int bitrate;
     int bitrateMode;
+    // zoom: the logical camera switches between its physical lenses by itself
+    static final class ZoomPreset {
+        final float ratio;
+        final String label;
+
+        ZoomPreset(float ratio) {
+            this.ratio = ratio;
+            float r = Math.round(ratio * 10) / 10f;
+            label = (Math.abs(r - Math.round(r)) < 0.05f ? String.valueOf(Math.round(r))
+                    : String.format(java.util.Locale.US, "%.1f", r)) + "×";
+        }
+    }
+
+    float zoomMin = 1, zoomMax = 1;
+    java.util.List<ZoomPreset> zoomPresets = new java.util.ArrayList<>();
 
     // Test overrides (launch extras) so other phones' code paths can be exercised on one device.
     int forceFormat;        // 0 = auto
@@ -137,6 +207,7 @@ final class DeviceSetup {
         s.pickIspStream();
         s.pickEncoderAndGeometry();
         s.findCapabilities();
+        s.pickZoom(cm);
         android.graphics.Rect aa = s.chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
         s.activeW = aa == null ? s.rawSize.getWidth() : aa.width();
         s.activeH = aa == null ? s.rawSize.getHeight() : aa.height();
@@ -166,7 +237,12 @@ final class DeviceSetup {
     private void pickCamera(CameraManager cm) throws Exception {
         if (forceCameraId != null) {
             try {
-                cameraId = forceCameraId;
+                // A virtual lens id carries the optical zoom after '@' (0@257 = tele at 2.57x);
+                // the camera itself is always the logical camera before it.
+                String base = forceCameraId;
+                int at = base.indexOf('@');
+                if (at > 0) base = base.substring(0, at);
+                cameraId = base;
                 chars = cm.getCameraCharacteristics(cameraId);
                 Integer fc = chars.get(CameraCharacteristics.LENS_FACING);
                 front = fc != null && fc == CameraMetadata.LENS_FACING_FRONT;
@@ -412,9 +488,50 @@ final class DeviceSetup {
         bitrateMode = keepMode;
     }
 
+    /**
+     * Zoom presets for a logical camera: one per physical lens, expressed as the ratio of that
+     * lens's 35 mm equivalent to the main lens. The HAL switches lenses itself when
+     * CONTROL_ZOOM_RATIO crosses a boundary. Falls back to 1x when the camera has no zoom range.
+     */
+    private void pickZoom(CameraManager cm) {
+        Range<Float> zr = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+        if (zr == null) {
+            zoomPresets.add(new ZoomPreset(1));
+            return;
+        }
+        zoomMin = zr.getLower();
+        zoomMax = zr.getUpper();
+        float mainEq = equivalent(chars);
+        java.util.TreeSet<Float> ratios = new java.util.TreeSet<>();
+        ratios.add(1f);
+        try {
+            for (String id : chars.getPhysicalCameraIds()) {
+                CameraCharacteristics pc = cm.getCameraCharacteristics(id);
+                float eq = equivalent(pc);
+                if (eq <= 0 || mainEq <= 0) continue;
+                float r = eq / mainEq;
+                if (r > zoomMin * 1.02f && r < zoomMax * 0.98f) ratios.add(Math.round(r * 100) / 100f);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "zoom presets: " + e);
+        }
+        for (float r : ratios) zoomPresets.add(new ZoomPreset(r));
+        StringBuilder sb = new StringBuilder();
+        for (ZoomPreset z : zoomPresets) sb.append(sb.length() == 0 ? "" : " ").append(z.label)
+                .append('(').append(z.ratio).append(')');
+        Log.i(TAG, "zoom " + zoomMin + ".." + zoomMax + " presets " + sb);
+    }
+
+    private static float equivalent(CameraCharacteristics c) {
+        float[] fl = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
+        SizeF ph = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
+        if (fl == null || fl.length == 0 || ph == null) return 0;
+        float diag = (float) Math.hypot(ph.getWidth(), ph.getHeight());
+        return diag > 0 ? fl[0] * 43.27f / diag : 0;
+    }
+
     /** Whether any hardware HEVC Main10 encoder exists (decides the 10/8-bit EGL config early). */
-    static boolean deviceHasHevc10() {
-        for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+    static boolean deviceHasHevc10() {        for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
             if (!info.isEncoder() || !info.isHardwareAccelerated()) continue;
             for (String t : info.getSupportedTypes()) {
                 if (!t.equalsIgnoreCase(MediaFormat.MIMETYPE_VIDEO_HEVC)) continue;

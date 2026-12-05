@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.os.Bundle;
+import android.util.Log;
 import android.util.Size;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -18,6 +19,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 
 /**
  * Fullscreen viewfinder ({@link CameraUi}) with the settings sheet ({@link SettingsSheet}).
@@ -67,7 +69,12 @@ public class MainActivity extends Activity {
 
         settings = new Settings(this);
         applySettingsToPipeline();
-        lenses = DeviceSetup.lenses(getSystemService(android.hardware.camera2.CameraManager.class));
+        try {
+            lenses = DeviceSetup.lenses(getSystemService(android.hardware.camera2.CameraManager.class));
+        } catch (Exception e) {
+            android.util.Log.e("PROCAM", "lens scan failed", e);
+            lenses = new java.util.ArrayList<>();
+        }
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF000000);
@@ -118,6 +125,21 @@ public class MainActivity extends Activity {
         filter.addAction(ACTION_VIEW);
         filter.addAction(ACTION_MATRIX);
         registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+        try {
+            android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+            thermalListener = status -> {
+                // Hot phone: keep the take safe by drawing fewer preview frames.
+                if (status >= android.os.PowerManager.THERMAL_STATUS_SEVERE) {
+                    Engine.previewEveryWhileRecording = 3;
+                    Log.w("ProCam", "thermal status " + status + ": preview throttled");
+                } else if (status <= android.os.PowerManager.THERMAL_STATUS_LIGHT) {
+                    Engine.previewEveryWhileRecording = settings.batterySaver ? 3 : 1;
+                }
+            };
+            pm.addThermalStatusListener(getMainExecutor(), thermalListener);
+        } catch (Throwable t) {
+            Log.w("ProCam", "thermal status unavailable: " + t);
+        }
 
         statusTick.run();
         android.net.Uri newest = newestVideo();
@@ -128,7 +150,8 @@ public class MainActivity extends Activity {
             permitted = true;
             openCamera(engine);
         } else {
-            requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, 1);
+            requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO,
+                    Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
     }
 
@@ -151,6 +174,25 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     ui.setRecording(recording);
                     sheet.setRecording(recording);
+                    if (recording) {
+                        if (settings.screenOffRecord) RecordingService.start(MainActivity.this);
+                        // let the display time out during long takes instead of holding it awake
+                        if (settings.screenOffRecord)
+                            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    } else {
+                        RecordingService.stop(MainActivity.this);
+                        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        if (backgrounded) {
+                            // stopped while away: let the muxer finish, then free the camera
+                            ui.postDelayed(() -> {
+                                if (!backgrounded || engine.isRecording()) return;
+                                backgrounded = false;
+                                stopped = true;
+                                Engine old = engine;
+                                lifecycle.execute(() -> old.release(2500));
+                            }, 2200);
+                        }
+                    }
                 });
             }
 
@@ -161,11 +203,40 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void onError(String message) {
+                runOnUiThread(() -> {
+                    android.util.Log.e("PROCAM", message);
+                    ui.setSwitching(null);
+                    android.widget.Toast.makeText(MainActivity.this, message,
+                            android.widget.Toast.LENGTH_LONG).show();
+                });
+            }
+
+            @Override
             public void onSetup(DeviceSetup s) {
                 runOnUiThread(() -> {
                     setup = s;
                     sheet.setCapabilities(s);
-                    ui.setLenses(lenses, s.cameraId);
+                    String sel = settings.camera;
+                    boolean found = false;
+                    for (DeviceSetup.Lens l : lenses) if (l.id.equals(sel)) found = true;
+                    if (!found) {
+                        float best = Float.MAX_VALUE;
+                        for (DeviceSetup.Lens l : lenses) {
+                            if (l.front) continue;
+                            float d = Math.abs(l.zoom - settings.zoom);
+                            if (d < best) { best = d; sel = l.id; }
+                        }
+                    }
+                    if (sel == null || sel.isEmpty()) sel = s.cameraId;
+                    ui.setLenses(lenses, sel);
+                    float[] ratios = new float[s.zoomPresets.size()];
+                    String[] labels = new String[ratios.length];
+                    for (int k = 0; k < ratios.length; k++) {
+                        ratios[k] = s.zoomPresets.get(k).ratio;
+                        labels[k] = s.zoomPresets.get(k).label;
+                    }
+                    ui.setZoomPresets(ratios, labels, settings.zoom, s.zoomMin, s.zoomMax);
                     reflectSettingsInUi();
 
                 });
@@ -218,6 +289,23 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ settings
 
     /** Settings -> pipeline switches (before the engine exists; launch extras may override). */
+    /** Light / Balanced / Strong: temporal depth, spatial threshold and noise gain together. */
+    private void applyDenoise(int level) {
+        switch (level) {
+            case 0:
+                NoiseReducer.minFrames = 3; NoiseReducer.maxFrames = 4;
+                NoiseReducer.motionTol = 2.0f; NoiseReducer.lumaK = 0.7f; NoiseReducer.noiseGain = 0.7f;
+                break;
+            case 2:
+                NoiseReducer.minFrames = 6; NoiseReducer.maxFrames = 12;
+                NoiseReducer.motionTol = 1.0f; NoiseReducer.lumaK = 1.5f; NoiseReducer.noiseGain = 1.5f;
+                break;
+            default:
+                NoiseReducer.minFrames = 4; NoiseReducer.maxFrames = 8;
+                NoiseReducer.motionTol = 1.5f; NoiseReducer.lumaK = 1.0f; NoiseReducer.noiseGain = 1.0f;
+        }
+    }
+
     private void applySettingsToPipeline() {
         int[] sz = settings.size();
         DeviceSetup.targetW = sz[0];
@@ -237,7 +325,15 @@ public class MainActivity extends Activity {
         Engine.eis = settings.eis;
         Engine.filmShutter = settings.filmShutter;
         Engine.flickerHz = settings.flicker == 1 ? 60 : 50;
+        Engine.instantStart = !settings.batterySaver;
+        Engine.previewEveryWhileRecording = settings.batterySaver ? 3 : 1;
+        Engine.manualExposure = settings.manualExposure;
+        Engine.manualIso = Settings.MANUAL_ISO[settings.manualIso];
+        Engine.manualShutterNs = settings.manualShutterNs();
+        Engine.manualWbMode = Settings.WB_MODES[settings.wb];
+        Engine.manualFocusDiopters = Settings.FOCUS_DIOPTERS[settings.manualFocus];
         NoiseReducer.grain = Settings.GRAIN[settings.grain];
+        applyDenoise(settings.denoise);
     }
 
     private void reflectSettingsInUi() {
@@ -314,6 +410,9 @@ public class MainActivity extends Activity {
             case "grain":
                 NoiseReducer.grain = Settings.GRAIN[settings.grain];
                 break;
+            case "denoise":
+                applyDenoise(settings.denoise);
+                break;
             case "eis":
                 engine.setStabilization(settings.eis);
                 break;
@@ -323,8 +422,18 @@ public class MainActivity extends Activity {
             case "flicker":
                 engine.setFlicker(settings.flicker == 1 ? 60 : 50);
                 break;
+            case "manual":
+                applySettingsToPipeline();
+                engine.refreshRequest();
+                break;
             case "live":
                 engine.setRawPreview(settings.live);
+                break;
+            case "screenOffRecord":
+                if (!settings.screenOffRecord && engine.isRecording()) RecordingService.stop(this);
+                break;
+            case "batterySaver":
+                engine.setBatterySaver(settings.batterySaver);
                 break;
             case "grid":
             case "histogram":
@@ -355,14 +464,21 @@ public class MainActivity extends Activity {
     /** A fresh engine on the existing preview surface (settings re-applied). */
     private void startEngine() {
         if (isDestroyed()) return;
-        applySettingsToPipeline();
-        engine = new Engine(this);
-        engine.setListener(engineListener);
-        engine.setPreviewPadding(padL, padR, padB);
-        int fmt = Engine.eightBit ? PixelFormat.RGBA_8888 : PixelFormat.RGBA_1010102;
-        view.getHolder().setFormat(fmt);   // a format change re-delivers surfaceChanged
-        if (surface != null) engine.setPreviewSurface(surface, surfaceW, surfaceH);
-        if (permitted) openCamera(engine);
+        try {
+            applySettingsToPipeline();
+            engine = new Engine(this);
+            engine.setListener(engineListener);
+            engine.setPreviewPadding(padL, padR, padB);
+            int fmt = Engine.eightBit ? PixelFormat.RGBA_8888 : PixelFormat.RGBA_1010102;
+            view.getHolder().setFormat(fmt);   // a format change re-delivers surfaceChanged
+            if (surface != null) engine.setPreviewSurface(surface, surfaceW, surfaceH);
+            if (permitted) openCamera(engine);
+        } catch (Throwable t) {
+            Log.e("ProCam", "could not start camera", t);
+            ui.setSwitching(null);
+            Toast.makeText(this, "Camera could not start on this device: " + t.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     private final CameraUi.Callbacks uiCallbacks = new CameraUi.Callbacks() {
@@ -463,9 +579,33 @@ public class MainActivity extends Activity {
             if (engine == null || engine.isRecording()) return;
             settings.camera = id;
             for (DeviceSetup.Lens l : lenses) {
-                if (l.id.equals(id)) lensLabel = l.name + " · " + l.label();
+                if (l.id.equals(id)) {
+                    lensLabel = l.name + " · " + l.label();
+                    settings.zoom = l.zoom;
+                    ui.setZoom(l.zoom);
+                }
             }
             restartPipeline();
+        }
+
+        @Override
+        public void onZoom(float ratio) {
+            settings.zoom = ratio;
+            engine.setZoom(ratio);
+            if (!engine.isRecording()) {
+                // Snap to a different physical lens when the slider locks onto another stop.
+                for (DeviceSetup.Lens lensDef : lenses) {
+                    if (Math.abs(ratio - lensDef.zoom) < 0.02f
+                            && !lensDef.id.equals(settings.camera)) {
+                        settings.camera = lensDef.id;
+                        lensLabel = lensDef.name + " \u00B7 " + lensDef.label();
+                        restartPipeline();
+                        return;
+                    }
+                }
+            }
+            ui.removeCallbacks(saveZoom);
+            ui.postDelayed(saveZoom, 700);
         }
 
         @Override
@@ -488,19 +628,13 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ gallery
 
-    /** The last recording (or the newest ProCam video) in the gallery app; swipe for others. */
+    /** In-app gallery: every ProCam recording, newest first, with playback and delete. */
     private void openGallery() {
-        android.net.Uri uri = lastVideo != null ? lastVideo : newestVideo();
-        if (uri == null) {
-            android.widget.Toast.makeText(this, "No videos yet", android.widget.Toast.LENGTH_SHORT).show();
-            return;
-        }
-        Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
-            startActivity(i);
-        } catch (android.content.ActivityNotFoundException e) {
-            android.widget.Toast.makeText(this, "No gallery app found", android.widget.Toast.LENGTH_SHORT).show();
+            startActivity(new Intent(this, GalleryActivity.class));
+        } catch (RuntimeException e) {
+            android.util.Log.e("PROCAM", "gallery failed", e);
+            android.widget.Toast.makeText(this, "Gallery unavailable", android.widget.Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -588,12 +722,16 @@ public class MainActivity extends Activity {
         int fmt = raw == null ? 0 : raw.equals("raw10") ? android.graphics.ImageFormat.RAW10
                 : raw.equals("raw12") ? android.graphics.ImageFormat.RAW12
                 : android.graphics.ImageFormat.RAW_SENSOR;
+        engine.setZoom(settings.zoom);
         engine.openCamera(degrees[getDisplay().getRotation()], fmt,
                 getIntent().getIntExtra("outw", 0), getIntent().getIntExtra("outh", 0));
         engine.setRawPreview(settings.live);
     }
 
     private boolean stopped;
+    private boolean backgrounded;   // recording continues with the activity stopped
+    private android.os.PowerManager.OnThermalStatusChangedListener thermalListener;
+    private final Runnable saveZoom = () -> settings.save();
     private int storageMinutes = -1;
 
     /** Gravity -> horizon angle on screen, for the level shown with the grid. */
@@ -648,11 +786,17 @@ public class MainActivity extends Activity {
     /**
      * Leaving the app (gallery, home, screen off): Android takes the camera from background
      * apps, so stop cleanly here (a recording is stopped and saved) and rebuild on return.
+     * With "record with screen off" a running take keeps the camera through the foreground
+     * service; the preview is rebuilt when the activity comes back.
      */
     @Override
     protected void onStop() {
         super.onStop();
         if (isChangingConfigurations() || stopped) return;
+        if (engine != null && engine.isRecording() && settings.screenOffRecord) {
+            backgrounded = true;
+            return;
+        }
         stopped = true;
         switching = true;
         DiagLog.cleanExit();
@@ -665,6 +809,10 @@ public class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         DiagLog.markRunning();
+        if (backgrounded) {
+            backgrounded = false;
+            return;   // preview is reattached by the surface callbacks
+        }
         if (stopped) {
             stopped = false;
             ui.setSwitching(formatLabel());
@@ -682,6 +830,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         unregisterReceiver(receiver);
+        try {
+            if (thermalListener != null) {
+                getSystemService(android.os.PowerManager.class).removeThermalStatusListener(thermalListener);
+            }
+        } catch (Throwable ignored) {
+        }
+        RecordingService.stop(this);
         Engine e = engine;
         lifecycle.execute(() -> e.release(2000));
         lifecycle.shutdown();

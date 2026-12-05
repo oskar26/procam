@@ -202,8 +202,24 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
         switchRow(im, "Noise reduction", "Temporal + colour, keeps natural grain", st.nr, true,
                 v -> { st.nr = v; changed("nr"); });
         if (st.nr) {
+            segmentRow(im, "Denoise", Settings.DENOISE_NAMES, null, st.denoise, true, v -> { st.denoise = v; changed("denoise"); });
             segmentRow(im, "Grain", Settings.GRAIN_NAMES, null, st.grain, true, v -> { st.grain = v; changed("grain"); });
         }
+
+        section("MANUAL");
+        LinearLayout mm = group();
+        segmentRow(mm, "Exposure", new String[]{"Auto", "Manual"}, null, st.manualExposure ? 1 : 0, true,
+                v -> { st.manualExposure = v == 1; changed("manual"); });
+        if (st.manualExposure) {
+            segmentRow(mm, "ISO", Settings.MANUAL_ISO_NAMES, null, st.manualIso, true,
+                    v -> { st.manualIso = v; changed("manual"); });
+            segmentRow(mm, "Shutter", Settings.MANUAL_SHUTTER_NAMES, null, st.manualShutter, true,
+                    v -> { st.manualShutter = v; changed("manual"); });
+        }
+        segmentRow(mm, "White balance", Settings.WB_NAMES, null, st.wb, true,
+                v -> { st.wb = v; changed("manual"); });
+        segmentRow(mm, "Focus", Settings.FOCUS_NAMES, null, st.manualFocus, true,
+                v -> { st.manualFocus = v; changed("manual"); });
 
         section("MOTION");
         LinearLayout mo = group();
@@ -237,6 +253,13 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
         switchRow(vf, "Grid", null, st.grid, true, v -> { st.grid = v; changed("grid"); });
         switchRow(vf, "Histogram", null, st.histogram, true, v -> { st.histogram = v; changed("histogram"); });
         switchRow(vf, "Audio meter", "While recording", st.audioMeter, true, v -> { st.audioMeter = v; changed("audioMeter"); });
+
+        section("POWER");
+        LinearLayout pw = group();
+        switchRow(pw, "Record with screen off", "Keeps recording when the display sleeps or you leave the app", st.screenOffRecord,
+                true, v -> { st.screenOffRecord = v; changed("screenOffRecord"); });
+        switchRow(pw, "Battery saver", "Fewer preview frames and no RAW preview stream; recording starts a little slower",
+                st.batterySaver, true, v -> { st.batterySaver = v; changed("batterySaver"); });
 
         if (caps != null) {
             section("THIS PHONE");
