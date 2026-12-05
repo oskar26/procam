@@ -90,6 +90,20 @@ and serial numbers are removed before it leaves the app. You can read the whole 
 
 Needs JDK 17+ and the Android SDK (API 35). Without signing settings, release builds are signed with the debug key.
 
+Every push and every pull request builds a fresh APK in GitHub Actions — download it from the
+**Artifacts** section of the workflow run. Pushing a tag (`v0.1.0`, …) also publishes a GitHub
+Release with the APK and its SHA-256 checksum.
+
+To sign with your own key instead of the debug key, add four repository secrets and the workflow
+uses them automatically:
+
+| Secret | Content |
+|---|---|
+| `PROCAM_KEYSTORE_BASE64` | your `.jks`, base64-encoded (`base64 -w0 procam.jks`) |
+| `PROCAM_KEYSTORE_PASSWORD` | keystore password |
+| `PROCAM_KEY_ALIAS` | key alias |
+| `PROCAM_KEY_PASSWORD` | key password |
+
 ## License
 
 [GPL-3.0](LICENSE) © Pixelgamer4k
