@@ -171,7 +171,7 @@ A release that misses a data-safety check does not ship. A missing feature is no
 **Background and long recordings**
 
 - A foreground service with a wake lock keeps a take running when the display sleeps or the app is backgrounded. The notification returns to the camera or stops the take.
-- When the take ends while the app is away, the file is finalized and published before the camera is released.
+- When the take ends while the app is away, the app waits before releasing the camera so the muxer can finalize and publish the clip.
 - Battery saver removes the RAW preview stream behind the viewfinder and draws fewer preview frames while recording. It accepts a slower recording start in exchange for lower power draw.
 - Thermal status is watched while recording. The preview is throttled first; the recording frame rate is not silently changed.
 
