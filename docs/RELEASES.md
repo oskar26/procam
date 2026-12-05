@@ -178,7 +178,7 @@ A release that misses a data-safety check does not ship. A missing feature is no
 **Gallery**
 
 - Day sections with Today, Yesterday and full dates.
-- Grid and list views, with a persistent choice.
+- Grid and list views. The choice survives a rotation but is not stored across app restarts.
 - Sorting by newest, oldest or largest file. Size sorting ignores dates and hides day headers and the month rail.
 - A month rail for long libraries, with a haptic tick on selection.
 - An info panel with captured date, duration, file size, format, log profile, device and folder, plus stream details such as resolution, codec, frame rate, bitrate, container, colour and rotation when available.
@@ -196,7 +196,7 @@ A release that misses a data-safety check does not ship. A missing feature is no
 
 - A disconnected camera or a transient HAL error now triggers a reopen instead of leaving a dead session. Camera-in-use errors retry as well.
 - Lens enumeration failures no longer take down app start; the app continues with an empty lens list and reports the error in the log.
-- The file is registered with MediaStore as pending and published only after the muxer finishes, so the gallery does not show half-written clips.
+- The file is registered with MediaStore as pending and published only after the muxer finishes, so other apps do not see a half-written clip.
 
 ### Fixes
 
@@ -208,13 +208,13 @@ A release that misses a data-safety check does not ship. A missing feature is no
 - Fixed camera sessions staying dead after a disconnect or transient HAL error; the session now reopens.
 - Fixed a crash when lens enumeration threw during activity start.
 - Background recordings now stop the foreground service and finalize the clip cleanly when the take ends.
-- The gallery no longer relies on a single MediaStore volume; it queries all external volumes and deduplicates by URI.
+- The gallery queries all external MediaStore volumes and deduplicates recordings by URI.
 
 ### Known limitations
 
 - **Beta.** Expect rough edges. The supported device class is Snapdragon 8 Gen 2 or equivalent and newer, Android 13+, with a RAW-capable camera. MediaTek and Exynos phones are not supported.
-- **Lens and RAW coverage vary.** A phone may expose an ultra-wide or telephoto lens without RAW support. ProCam can only use the cameras and streams Camera2 exposes; selecting a lens that cannot deliver RAW fails or falls back depending on the device.
-- **No reserved storage.** The app shows a low-storage warning, but it does not reserve 2 GB plus 60 seconds before a take. A full disk can still interrupt a recording.
+- **Lens and RAW coverage vary.** The lens list only includes camera IDs that offer RAW. A physical ultra-wide or telephoto that is not exposed through a RAW-capable logical camera will not appear, so lens availability depends on the phone's Camera2 layout.
+- **No reserved storage.** Before a take, the app warns when less than a minute of recording space remains, but it does not reserve 2 GB plus 60 seconds. A full disk can still interrupt a recording.
 - **No crash-safe MP4 repair.** The `moov` atom is written when recording stops. A process kill or power loss during a take can leave a file that players cannot open. Clean stops are handled; sudden death is not repaired.
 - **Reconnect is not recording recovery.** Reopening the camera restores the viewfinder and lets you keep shooting. An in-progress clip may not survive a camera service restart, thermal shutdown or OEM policy kill.
 - **Gallery scope.** The gallery lists ProCam and VidUltra recordings, not every video on the phone. It needs video read permission. The first scan of a very large library can take a moment.
@@ -222,7 +222,7 @@ A release that misses a data-safety check does not ship. A missing feature is no
 - **Manual controls are stepped.** ISO, shutter, white balance and focus are presets, not continuous sliders. There is no Kelvin/tint control, no focus peaking, no focus pull and no waveform.
 - **Audio is basic.** One 48 kHz stereo AAC track from the phone's camcorder source, with a level meter but no gain, monitoring or external-input selection.
 - **No ProRes, AV1, RAW photo, timelapse or guaranteed 4K60.** The app records HEVC Main10 or H.264 8-bit at up to 4K30, depending on the phone. There is no metadata sidecar yet.
-- **Background recording depends on Android.** Foreground-service rules, notification settings and OEM battery policy can still end a long background take. The notification must remain visible.
+- **Background recording depends on Android.** Foreground-service rules, notification settings and OEM battery policy can still end a long background take. Keep notifications enabled for ProCam; some vendor builds are more aggressive than stock Android.
 
 ### Upgrade notes
 
