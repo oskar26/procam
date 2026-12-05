@@ -1,15 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Themed (Material You) icon: the ProCam lens as a single-colour silhouette.
-  Chrome bezel with a machined gap, glass disc, seven aperture blades and the
-  open iris. The lens is 63 dp across, centred in the 108 dp safe zone, the
-  same size as in ic_launcher_art.
+  Themed (Material You) icon: the ProCam cine lens as a single-colour silhouette.
+  Chrome bayonet with the T-stop ring, the glass disc and the open nine-blade iris.
+  The lens is 63 dp across, centred in the 108 dp safe zone.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="1024" android:viewportHeight="1024">
+
+    <!-- chrome bayonet -->
     <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
-        android:pathData="M512,212 A300,300 0 1,1 512,812 A300,300 0 1,1 512,212 Z M512,262 A250,250 0 1,1 512,762 A250,250 0 1,1 512,262 Z" />
+        android:pathData="M512,146 A366,366 0 1,1 512,878 A366,366 0 1,1 512,146 Z M512,192 A320,320 0 1,1 512,832 A320,320 0 1,1 512,192 Z" />
+
+    <!-- the glass disc, with the aperture opening cut out -->
     <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
-        android:pathData="M512,266 A246,246 0 1,1 512,758 A246,246 0 1,1 512,266 Z M594.66,552.38 L531.97,601.81 L454.24,583.61 L420,511.49 L455.04,439.75 L532.97,422.42 L595.11,472.55 Z M602.15,510.93 L756.98,509.09 L756.93,517.64 L602.14,514.08 Z M569.05,581.82 L667.02,701.72 L660.3,707.02 L566.58,583.77 Z M492.98,600.13 L460.32,751.49 L451.99,749.54 L489.92,599.41 Z M431.24,552.08 L292.54,620.91 L288.87,613.19 L429.89,549.24 Z M430.31,473.85 L290.02,408.33 L293.77,400.64 L431.69,471.02 Z M490.9,424.34 L454.65,273.81 L463,271.95 L493.97,423.66 Z M567.37,440.85 L662.47,318.65 L669.13,324.02 L569.82,442.82 Z" />
+        android:pathData="M512,266 A246,246 0 1,1 512,758 A246,246 0 1,1 512,266 Z M567.39,513.33 Q568.93,523.07 563.86,531.52 L553.58,548.62 Q548.5,557.07 539.18,560.28 L520.31,566.78 Q510.99,569.99 501.78,566.46 L483.15,559.31 Q473.95,555.77 469.17,547.15 L459.49,529.7 Q454.71,521.07 456.6,511.39 L460.4,491.81 Q462.28,482.13 469.95,475.92 L485.45,463.37 Q493.12,457.16 502.98,457.33 L522.93,457.68 Q532.79,457.85 540.23,464.32 L555.29,477.41 Q562.73,483.88 564.27,493.62 Z" />
+
+    <!-- the studio light on the glass, upper left -->
+    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.55"
+        android:pathData="M340.25,435.53 A188,188 0 0,1 531.65,325.03 L536.88,275.3 A238,238 0 0,0 294.58,415.2 Z" />
 </vector>
