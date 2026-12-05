@@ -8,6 +8,7 @@ import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.util.Log;
 import android.util.Range;
 import android.util.Size;
@@ -132,7 +133,7 @@ final class DeviceSetup {
                 float[] fl = pc.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
                 float focal = fl != null && fl.length > 0 ? fl[0] : base.focalMm;
                 list.add(new Lens(base.id + "@" + Math.round(ratio * 100), "", false, focal, eq,
-                        Math.round(ratio * 100) / 100f));
+                        presetRatio(ratio)));
             }
             boolean hasOne = false;
             for (Lens l : list) if (Math.abs(l.zoom - 1f) < 0.06f) hasOne = true;
@@ -246,6 +247,7 @@ final class DeviceSetup {
                 chars = cm.getCameraCharacteristics(cameraId);
                 Integer fc = chars.get(CameraCharacteristics.LENS_FACING);
                 front = fc != null && fc == CameraMetadata.LENS_FACING_FRONT;
+                preferOpticalLogical(cm);
                 Log.i(TAG, "camera chosen: " + cameraId + (front ? " (front)" : ""));
                 return;
             } catch (Exception e) {
@@ -276,6 +278,54 @@ final class DeviceSetup {
             }
         }
         if (cameraId == null) throw new IllegalStateException("no back camera with RAW capability");
+        preferOpticalLogical(cm);
+    }
+
+    /**
+     * Some vendor HALs expose a second, hidden logical camera over the same physical lenses as
+     * the public one. On the Xiaomi 24129PN74G the public compatibility camera keeps the wide
+     * sensor engaged (digitally cropped) until ~3x, while the hidden camera switches to the
+     * 2.6x telephoto at the real optical stop. Prefer the hidden camera when it is a drop-in
+     * replacement: same physical lenses, same main field of view, RAW and logical zoom.
+     */
+    private void preferOpticalLogical(CameraManager cm) throws Exception {
+        if (chars == null || !"xiaomi".equalsIgnoreCase(Build.MANUFACTURER)) return;
+        java.util.Set<String> phys = chars.getPhysicalCameraIds();
+        if (phys.size() < 2) return;
+        Integer facing = chars.get(CameraCharacteristics.LENS_FACING);
+        if (facing == null || facing != CameraMetadata.LENS_FACING_BACK) return;
+        float eq = equivalent(chars);
+        if (eq <= 0) return;
+        String[] visible = cm.getCameraIdList();
+        for (int i = 0; i < 16; i++) {
+            String id = String.valueOf(i);
+            if (id.equals(cameraId)) continue;
+            boolean listed = false;
+            for (String pub : visible) if (pub.equals(id)) listed = true;
+            if (listed) continue;
+            try {
+                CameraCharacteristics c = cm.getCameraCharacteristics(id);
+                Integer f = c.get(CameraCharacteristics.LENS_FACING);
+                if (f == null || f != CameraMetadata.LENS_FACING_BACK) continue;
+                if (!phys.equals(c.getPhysicalCameraIds())) continue;
+                int[] caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+                boolean raw = false, logical = false;
+                for (int cap : caps) {
+                    if (cap == CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW) raw = true;
+                    if (cap == CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) logical = true;
+                }
+                if (!raw || !logical) continue;
+                // same main lens, not a different logical camera over other sensors
+                if (Math.abs(equivalent(c) - eq) > 0.05f * eq) continue;
+                Range<Float> zr = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+                if (zr == null || zr.getLower() > 1f || zr.getUpper() < 2.6f) continue;
+                Log.i(TAG, "camera " + cameraId + " -> " + id + " (optical lens switching)");
+                cameraId = id;
+                chars = c;
+                front = false;
+                return;
+            } catch (Exception ignore) {}
+        }
     }
 
     private static Size largestRaw(CameraCharacteristics c) {
@@ -510,7 +560,7 @@ final class DeviceSetup {
                 float eq = equivalent(pc);
                 if (eq <= 0 || mainEq <= 0) continue;
                 float r = eq / mainEq;
-                if (r > zoomMin * 1.02f && r < zoomMax * 0.98f) ratios.add(Math.round(r * 100) / 100f);
+                if (r > zoomMin * 1.02f && r < zoomMax * 0.98f) ratios.add(presetRatio(r));
             }
         } catch (Exception e) {
             Log.w(TAG, "zoom presets: " + e);
@@ -528,6 +578,16 @@ final class DeviceSetup {
         if (fl == null || fl.length == 0 || ph == null) return 0;
         float diag = (float) Math.hypot(ph.getWidth(), ph.getHeight());
         return diag > 0 ? fl[0] * 43.27f / diag : 0;
+    }
+
+    /**
+     * A lens stop is advertised by its optical ratio rounded to a tenth (2.6x). Hall sensors
+     * and room for crop differ, so the geometry can land just below it (59.4mm / 23.1mm =
+     * 2.57x) and a HAL switches only at 2.6x. Use the advertised stop for telephoto lenses so
+     * the zoom slider actually reaches the tele lens at 2.6x; keep the fine 0.62x ultra-wide.
+     */
+    private static float presetRatio(float ratio) {
+        return ratio >= 1.5f ? Math.round(ratio * 10) / 10f : Math.round(ratio * 100) / 100f;
     }
 
     /** Whether any hardware HEVC Main10 encoder exists (decides the 10/8-bit EGL config early). */

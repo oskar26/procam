@@ -337,6 +337,7 @@ final class Engine {
             float nz = Math.max(zoomMin, Math.min(zoomMax, z));
             if (Math.abs(nz - zoom) < 0.001f) return;
             zoom = nz;
+            Log.i("PROCAMZ", "setZoom " + nz);   // TEMP lens verification
             if (session != null) streamRaw(rawActive());
         });
     }

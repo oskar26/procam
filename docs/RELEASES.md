@@ -96,7 +96,7 @@ Rules:
 8. The name must fit the theme. No arbitrary names because they sound good.
 9. The name is not a feature promise. It describes character, not scope.
 
-The first public build, `0.1.0-beta`, is named **Latent** retrospectively; the release itself was published only as `0.1.0-beta`.
+The first public build, `0.1.0-beta`, is named **Latent** retrospectively; it was published as `VidUltra 0.1.0-beta` before the rename.
 
 | Release | Name | Era | Origin and meaning |
 |---|---|---|---|
@@ -115,7 +115,7 @@ Reserved for later minor releases: `Daylight`, `Reversal`, `Negative`, `Halide`,
 
 - **Git tag:** `v` plus SemVer, without the name. For this release: `v0.2.0-beta`.
 - **Release title:** `ProCam 0.2.0-beta "Push"`. This is the only official place for the codename.
-- **APK asset:** `ProCam-0.2.0-beta-Push.apk`. Spaces in a codename become hyphens, for example `ProCam-1.2.0-Fine-Grain.apk`.
+- **APK asset:** the signed APK and `SHA256SUMS.txt`. Name the release asset with version and codename, for example `ProCam-0.2.0-beta-Push.apk`; spaces in a codename become hyphens, as in `ProCam-1.2.0-Fine-Grain.apk`. CI build artifacts may carry the short commit hash instead (`ProCam-<version>-<sha>.apk`).
 - **`versionName`:** SemVer only. The codename does not belong in `app/build.gradle`.
 - **GitHub:** alpha, beta and RC builds get the pre-release flag. Stable releases get the APK and `SHA256SUMS.txt` as assets.
 - **Build metadata:** the commit hash belongs in the build artifact name and release notes, not in `versionName`.
@@ -153,7 +153,7 @@ A release that misses a data-safety check does not ship. A missing feature is no
 | versionCode | `400800` |
 | Era | 8mm |
 | Status | Public beta, GitHub pre-release |
-| Previous public build | `0.1.0-beta "Latent"` |
+| Previous public build | `0.1.0-beta "Latent"` (published as VidUltra) |
 | Focus | Performance, stability, battery life, background recording, gallery and camera controls |
 
 "Push" is push processing: getting more out of the material without pretending it is something else. This release is about making the existing RAW pipeline comfortable to use for longer takes, not about adding a new image thesis.
@@ -162,7 +162,7 @@ A release that misses a data-safety check does not ship. A missing feature is no
 
 **Recording start and stop**
 
-- The encoder is configured and started while the user is framing. Pressing record no longer pays the MediaCodec start-up cost on the tap.
+- The encoder is configured and started while the user is framing. Pressing record normally does not wait for a fresh MediaCodec start-up.
 - In normal mode, the RAW pipeline is built while the viewfinder is still running, so the first recording frame no longer stalls while shaders and textures are created. Battery saver deliberately skips the RAW preview stream and accepts the slower start.
 - With the default ISP viewfinder, recording starts from the exposure and ISO the viewfinder is already using. The old code reset the AE controller at record start and made the first second of clips dark; that reset is gone.
 - Frames still travelling through the camera pipeline at stop are drained before the file is finalized, so the tail of the take is not cut off. Frames held for stabilization look-ahead are flushed as well.
@@ -178,7 +178,7 @@ A release that misses a data-safety check does not ship. A missing feature is no
 **Gallery**
 
 - Day sections with Today, Yesterday and full dates.
-- Grid and list views. The choice survives a rotation but is not stored across app restarts.
+- Grid and list views.
 - Sorting by newest, oldest or largest file. Size sorting ignores dates and hides day headers and the month rail.
 - A month rail for long libraries, with a haptic tick on selection.
 - An info panel with captured date, duration, file size, format, log profile, device and folder, plus stream details such as resolution, codec, frame rate, bitrate, container, colour and rotation when available.
@@ -188,7 +188,7 @@ A release that misses a data-safety check does not ship. A missing feature is no
 **Camera controls**
 
 - Lens presets expose the optical stops of a logical multi-camera. The zoom slider snaps to those stops and continues into digital zoom.
-- Manual exposure with ISO steps from 100 to 3200 and shutter speeds from 1/24 to 1/500, alongside the automatic 180° shutter.
+- Manual exposure with ISO steps from 100 to 3200 and shutter speeds from 1/24 to 1/500, subject to what the camera HAL accepts, alongside the automatic 180° shutter.
 - White balance presets (Auto, Daylight, Cloudy, Shade, Tungsten, Fluorescent) and focus distance presets (Auto, infinity, 2 m, 1 m, 0.5 m).
 - Noise reduction levels Light, Balanced and Strong; grain Natural, Fine and Clean; dynamic tone mapping can be switched off.
 
@@ -200,7 +200,7 @@ A release that misses a data-safety check does not ship. A missing feature is no
 
 ### Fixes
 
-- Fixed the dark first second at the start of clips caused by resetting the AE controller on record.
+- Fixed the black/dark first frame at clip start, where the first second was underexposed because the AE controller was reset on record.
 - Fixed the first-frame stall and delayed first encode caused by building the RAW pipeline on the first recording frame.
 - Moved encoder start-up off the record tap by prewarming the encoder during framing.
 - Fixed the lost tail at stop by draining in-flight RAW frames and the stabilization look-ahead queue.
@@ -221,16 +221,16 @@ A release that misses a data-safety check does not ship. A missing feature is no
 - **Apple Log LUT preview only.** There is no general LUT import, no LUT library and no burn-in. Other log profiles are previewed as log or through the existing "show log as Rec.709" viewfinder option, not through their own conversion LUT.
 - **Manual controls are stepped.** ISO, shutter, white balance and focus are presets, not continuous sliders. There is no Kelvin/tint control, no focus peaking, no focus pull and no waveform.
 - **Audio is basic.** One 48 kHz stereo AAC track from the phone's camcorder source, with a level meter but no gain, monitoring or external-input selection.
-- **No ProRes, AV1, RAW photo, timelapse or guaranteed 4K60.** The app records HEVC Main10 or H.264 8-bit at up to 4K30, depending on the phone. There is no metadata sidecar yet.
+- **No ProRes, AV1, RAW photo, timelapse or guaranteed 4K60.** The app records HEVC Main10 or H.264 8-bit at up to 4K30, depending on the phone. There is no metadata sidecar yet. The gallery info panel shows container and stream metadata plus device and folder; it does not show lens, ISO, shutter, white balance or gyro because those are not written to a sidecar.
 - **Background recording depends on Android.** Foreground-service rules, notification settings and OEM battery policy can still end a long background take. Keep notifications enabled for ProCam; some vendor builds are more aggressive than stock Android.
 
 ### Upgrade notes
 
-- The published build must report `versionName 0.2.0-beta` and `versionCode 400800`. The code is higher than the historical `0.1.0-beta` build (`versionCode 1`), so Android treats it as an upgrade when the signing key matches.
+- The published build must report `versionName 0.2.0-beta` and `versionCode 400800`. For a ProCam install with the same application ID and signing key, this is higher than the historical `0.1.0-beta` code (`versionCode 1`), so Android treats it as an upgrade.
 - Upgrading over an existing ProCam install requires the same signing key. A debug-signed CI build and a release-signed build cannot update over each other; uninstall the old build first. Recordings in `DCIM/ProCam` are not removed by an uninstall.
-- Coming from a ProCam `0.1.0-beta` build with the same key: existing settings are kept. New options default to screen-off recording on, battery saver off, noise reduction on with Balanced denoise, and gallery sorting by newest.
-- Coming from the VidUltra beta: ProCam uses a different application ID and installs alongside VidUltra. Settings are not imported. Recordings in `DCIM/VidUltra` stay where they are and appear in the new gallery.
+- The `0.1.0-beta` public beta was published as VidUltra. ProCam uses a different application ID and installs alongside it. Settings are not imported. Recordings in `DCIM/VidUltra` stay where they are and appear in the new gallery.
+- Coming from a ProCam build made after the rename with the same key: existing settings are kept. New options default to screen-off recording on, battery saver off, noise reduction on with Balanced denoise, and gallery sorting by newest.
 - The first gallery open asks for video read access. Denying it leaves the gallery empty; the permission can be granted later in Android settings.
-- No settings or file-format migration is required for `0.2.0-beta`. Recordings remain standard MP4 files with HEVC Main10 or H.264 video and AAC audio.
+- For an existing ProCam install, no settings or file-format migration is required for `0.2.0-beta`. Recordings remain standard MP4 files with HEVC Main10 or H.264 video and AAC audio.
 
 *Product names and trademarks belong to their respective owners.*

@@ -591,19 +591,30 @@ public class MainActivity extends Activity {
         @Override
         public void onZoom(float ratio) {
             settings.zoom = ratio;
-            engine.setZoom(ratio);
+            float apply = ratio;
             if (!engine.isRecording()) {
-                // Snap to a different physical lens when the slider locks onto another stop.
+                // Lock onto a lens stop within a small tolerance. The exact stop matters: the
+                // HAL selects the 2.6x telephoto at 2.6x, not at 2.6004x from the spring.
                 for (DeviceSetup.Lens lensDef : lenses) {
-                    if (Math.abs(ratio - lensDef.zoom) < 0.02f
-                            && !lensDef.id.equals(settings.camera)) {
-                        settings.camera = lensDef.id;
+                    if (Math.abs(ratio - lensDef.zoom) >= 0.02f) continue;
+                    boolean changed = !lensDef.id.equals(settings.camera);
+                    boolean otherCamera = changed && !sameLensCamera(settings.camera, lensDef.id);
+                    settings.camera = lensDef.id;
+                    settings.zoom = lensDef.zoom;
+                    apply = lensDef.zoom;
+                    if (changed) {
                         lensLabel = lensDef.name + " \u00B7 " + lensDef.label();
+                        ui.setLenses(lenses, lensDef.id);
+                    }
+                    if (otherCamera) {
+                        engine.setZoom(apply);
                         restartPipeline();
                         return;
                     }
+                    break;
                 }
             }
+            engine.setZoom(apply);
             ui.removeCallbacks(saveZoom);
             ui.postDelayed(saveZoom, 700);
         }
@@ -624,6 +635,21 @@ public class MainActivity extends Activity {
             if (ok == null || ok[c]) return c;
         }
         return cur;
+    }
+
+    /**
+     * Virtual lens ids ("0@257") share the logical camera before '@'; switching between them
+     * needs no pipeline restart. An empty saved id means auto: virtual stops all resolve to the
+     * same logical camera, while a bare physical id still needs the camera opened.
+     */
+    private static boolean sameLensCamera(String a, String b) {
+        if (b == null || b.isEmpty()) return true;
+        boolean bVirtual = b.indexOf('@') > 0;
+        if (a == null || a.isEmpty()) return bVirtual;
+        int ai = a.indexOf('@'), bi = b.indexOf('@');
+        String ab = ai > 0 ? a.substring(0, ai) : a;
+        String bb = bi > 0 ? b.substring(0, bi) : b;
+        return ab.equals(bb);
     }
 
     // ------------------------------------------------------------------ gallery

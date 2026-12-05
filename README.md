@@ -107,9 +107,10 @@ and serial numbers are removed before it leaves the app. You can read the whole 
 
 Needs JDK 17+ and the Android SDK (API 35). Without signing settings, release builds are signed with the debug key.
 
-Every push and every pull request builds a fresh APK in GitHub Actions — download it from the
-**Artifacts** section of the workflow run. Pushing a tag (`v0.1.0`, …) also publishes a GitHub
-Release with the APK and its SHA-256 checksum.
+The APK workflow is included in [`docs/ci/apk.yml`](docs/ci/apk.yml); [`docs/ci/README.md`](docs/ci/README.md)
+explains how to enable it. Once active, every push and every pull request builds a fresh APK in
+GitHub Actions — download it from the **Artifacts** section of the workflow run. Pushing a tag
+(`v0.2.0-beta`, …) also publishes a GitHub Release with the APK and its SHA-256 checksum.
 
 To sign with your own key instead of the debug key, add four repository secrets and the workflow
 uses them automatically:

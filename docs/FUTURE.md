@@ -12,8 +12,8 @@ This document describes direction and limits, not a calendar. The order matters 
 
 What is now in place:
 
-- Recording starts without paying the encoder start-up cost on the record tap. The encoder is prewarmed while framing, and the RAW pipeline is built before the first recording frame.
-- Clips no longer open with a dark first second. Recording continues from the exposure the viewfinder is already using instead of resetting the AE controller.
+- Recording starts without paying the encoder start-up cost on the record tap. The encoder is prewarmed while framing, and in normal mode the RAW pipeline is built before the first recording frame.
+- Clips no longer open with a dark first second. With the default viewfinder, recording continues from the exposure it is already using instead of resetting the AE controller.
 - Long takes can continue with the screen off or the app in the background, through a foreground service and wake lock.
 - Battery saver reduces preview work without silently changing the recording frame rate.
 - The in-app gallery has day sections, grid/list views, newest/oldest/largest sorting, a month rail with haptics, an info panel and an Apple Log preview LUT.
@@ -41,7 +41,7 @@ The comparison below is a positioning aid, not a feature-parity claim or buying 
 | Area | Motion Cam Pro | ProCam 0.2.0-beta | Reading |
 |---|---|---|---|
 | **Licence and price** | Commercial, closed source | GPL-3.0, free | ProCam is open and free. Motion Cam funds development by selling the app. |
-| **Capture model** | RAW video and RAW photo workflows built around sensor-frame sequences | RAW → GPU → HEVC Main10 in one process; no RAW sequence | Motion Cam preserves more post latitude; ProCam removes the desktop step and the storage cost. |
+| **Capture model** | RAW video and RAW photo workflows built around sensor data, including RAW sequences | RAW → GPU → HEVC Main10 in one process; no RAW sequence | Motion Cam preserves more post latitude; ProCam removes the desktop step and the storage cost. |
 | **Colour** | Public description lists ACES, DCP profiles and LUT workflows | 14 log profiles with their gamuts, DNG colour matrices, Apple Log preview LUT; no general LUT or DCP import | Motion Cam is deeper in colour management. ProCam ships more ready-made log looks. |
 | **Monitoring** | Richer monitoring and exposure tools in the public description | Histogram, focus box, grid, level | Clear gap. Monitoring is a later phase, not a 0.2 promise. |
 | **Codecs** | Broader codec set in the public description | HEVC Main10, H.264 8-bit | ProCam is deliberately narrow and hardware-friendly. |
@@ -93,12 +93,12 @@ The `0.2.x` line hardens Push. Under the release policy, a PATCH may not add a n
 
 | Area | Work | Done when |
 |---|---|---|
-| **Crashes and regressions** | Triage reports from 0.2, fix reproducible crashes, gallery and permission edge cases, lens enumeration failures | No open S0/S1 issue on a supported device |
+| **Crashes and regressions** | Triage reports from 0.2, fix reproducible crashes, gallery and permission edge cases, lens enumeration failures | No open data-loss or recording-blocking issue on a supported device |
 | **Background recording** | Test foreground-service behaviour across OEM battery policies; make the notification and stop path predictable | A 30-minute screen-off take survives on at least one Tier-A device per vendor family |
 | **Reconnect** | If the camera dies mid-take, stop cleanly and preserve what has been written instead of leaving an unplayable file | A camera service restart does not lose the whole clip |
 | **Storage safety** | Check free space before a take, stop gracefully instead of failing mid-frame, verify the final file | No data loss when storage runs out |
 | **Audio sync** | Measure drift over a long take; fix start offsets and timestamp gaps | Audio stays within one frame over 60 minutes |
-| **Gallery** | Large-library scans, thumbnail memory, 10-bit HEVC playback on devices with limited decoders | A 1,000-clip library opens and scrolls without jank or OOM |
+| **Gallery** | Large-library scans, thumbnail memory, 10-bit HEVC playback on devices with limited decoders | A large library opens and scrolls without jank or running out of memory |
 | **Diagnostics** | Keep start times, frame drops, encoder queue, thermal state, battery and storage in the diagnostic log | A bug report can be triaged from the log alone |
 | **Device matrix** | Collect reports, promote devices from Tier C to B/A only after a soak | Matrix reflects tested devices, not marketing data |
 
@@ -186,7 +186,7 @@ The limits are thermal, HAL and time, not the idea. A camera that cannot hold 30
 ## Appendix: sources and honesty
 
 - ProCam facts come from the README and the source tree at commit `2243967`, December 5, 2026, plus the uncommitted 0.2 work described in the release notes.
-- Motion Cam Pro facts come from its public store description and changelog as of December 5, 2026. It is actively developed; features and pricing can change.
+- Motion Cam Pro facts are taken from its public store description and changelog as summarized in the previous roadmap (December 2026). They were not re-audited or benchmarked for this revision. Motion Cam Pro is actively developed; features and pricing can change.
 - Performance statements in this document are targets and budgets, not measurements. No benchmark number is claimed unless it was measured on a named device and published with the release.
 - Hardware statements are platform capabilities. Whether a specific phone delivers a format is decided by its sensor, HAL and firmware, not by the SoC datasheet.
 - Product names and trademarks (Motion Cam Pro, Snapdragon, Kodak and others) belong to their respective owners. Mention is descriptive, not an endorsement.
