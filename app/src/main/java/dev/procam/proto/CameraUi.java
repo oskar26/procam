@@ -567,7 +567,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 c.restoreToCount(layer);
             }
         }
-        drawMinimal(c, pic);
+        drawRecord(c);
         drawRecordingChip(c);
         drawStatus(c);
         if (recording) postInvalidateDelayed(250);
@@ -637,15 +637,10 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     }
 
     /**
-     * While the chrome is idle only the record button remains here; the elapsed time and the
-     * clock / battery chip are drawn separately so they survive the fade too.
+     * The record button is always visible, even while the rest of the chrome is asleep; it is
+     * drawn last so it stays above the lens menu and the fading overlays.
      */
-    private void drawMinimal(Canvas c, RectF pic) {
-        float a = 1 - Math.min(1, chrome.f());
-        if (a < 0.01f) return;
-        int layer = c.saveLayerAlpha(0, 0, getWidth(), getHeight(), (int) (255 * a));
-
-        // record / stop button, at the same place as the full chrome so it never jumps
+    private void drawRecord(Canvas c) {
         float x = shutterX(), y = shutterY(), ring = shutterRing();
         float ps = shutterPress.f();
         c.save();
@@ -662,7 +657,6 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         rf.set(x - half, y - half, x + half, y + half);
         c.drawRoundRect(rf, radius, radius, p);
         c.restore();
-        c.restoreToCount(layer);
     }
 
     private float statusTop() {
@@ -980,23 +974,6 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         value.setColor(WHITE);
         value.setAlpha(255);
         label.setColor(GREY);
-        c.restore();
-
-        // shutter: white ring, red disc that morphs to a rounded square while recording
-        float x = shutterX(), y = shutterY(), ps = shutterPress.f(), ring = shutterRing();
-        c.save();
-        c.scale(ps, ps, x, y);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(3.5f * dp);
-        p.setColor(WHITE);
-        c.drawCircle(x, y, ring, p);
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(RED);
-        float m = shutterMorph.f(), inner = ring - 6 * dp;
-        float half = lerp(inner, (por ? 11 : 14) * dp, m);
-        float radius = lerp(inner, (por ? 4 : 5) * dp, m);
-        rf.set(x - half, y - half, x + half, y + half);
-        c.drawRoundRect(rf, radius, radius, p);
         c.restore();
 
         // look pill (tap: Rec.709 <-> log); an icon-sized label in portrait
