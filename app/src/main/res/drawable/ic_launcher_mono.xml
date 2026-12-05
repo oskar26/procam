@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- themed (Material You) icon: the beam and prism as a single-colour silhouette -->
+<!--
+  Themed (Material You) icon: the aperture wheel as a single-colour silhouette.
+  Six blades around an open star, bleeding to the icon edge, plus the REC lamp.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.6" android:strokeLineCap="round"
-        android:pathData="M24,48 L50,57" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M54,47 L61,62 L47,62 Z" />
-    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.85"
-        android:pathData="M58,55 C66,52 70,44 78,46 C84,48 84,56 79,60 C74,64 78,70 84,72 L84,76 C74,76 68,68 72,62 C76,56 72,52 66,56 C63,58 61,58 58,57 Z" />
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1024" android:viewportHeight="1024">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M 141.55 687.79 L 134.39 678.81 L -4.41 445.03 L -4.41 391.15 L 30.14 359.04 A 453.43 453.43 0 0 1 81.27 322.51 A 453.43 453.43 0 0 1 104.41 309.12 A 453.43 453.43 0 0 1 156.77 284.77 A 453.43 453.43 0 0 1 201.82 270.15 L 255.39 259.20 L 295.57 255.54 L 340.93 256.76 L 338.95 266.05 L 234.24 494.95 L 141.55 687.79 Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M 205.77 858.25 L -3.20 848.06 L -3.96 502.72 L 11.41 525.09 L 201.36 846.54 L 206.23 855.06 L 205.77 858.25 Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M 295.88 1025.07 L 155.55 1022.63 L 128.76 1018.98 L 92.23 1006.80 L 58.14 984.88 L 44.29 972.25 L 28.46 952.77 L 10.20 919.90 L -0.76 878.19 L 75.49 880.17 L 234.69 889.91 L 372.59 889.91 L 371.82 895.54 L 298.77 1023.39 L 295.88 1025.07 Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M 740.30 559.94 L 400.59 536.81 L 246.41 536.05 L 369.39 263.31 L 372.28 259.20 L 375.02 259.20 L 424.94 268.94 L 483.39 288.42 A 453.43 453.43 0 0 1 535.74 313.99 A 453.43 453.43 0 0 1 596.62 355.39 A 453.43 453.43 0 0 1 643.35 398.46 A 453.43 453.43 0 0 1 679.88 442.29 A 453.43 453.43 0 0 1 717.62 503.17 A 453.43 453.43 0 0 1 740.76 555.53 L 740.30 559.94 Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M 644.11 1025.07 L 332.10 1025.07 L 330.43 1023.39 L 499.82 727.97 L 503.32 730.86 L 661.61 1003.61 L 660.39 1007.56 L 644.11 1025.07 Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M 681.85 980.01 L 677.44 977.12 L 509.41 683.38 L 442.44 574.10 L 440.47 567.25 L 750.50 588.40 A 453.43 453.43 0 0 1 760.24 626.15 A 453.43 453.43 0 0 1 767.54 684.59 A 453.43 453.43 0 0 1 767.54 740.91 A 453.43 453.43 0 0 1 760.24 798.14 A 453.43 453.43 0 0 1 748.06 846.84 A 453.43 453.43 0 0 1 731.02 893.11 A 453.43 453.43 0 0 1 707.88 939.38 L 681.85 980.01 Z" />
+        <path android:fillColor="#FFFFFFFF" android:pathData="M 685.27,293.27 A 34.00,34.00 0 1,1 753.27,293.27 A 34.00,34.00 0 1,1 685.27,293.27 Z" />
 </vector>

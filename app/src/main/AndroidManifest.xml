@@ -8,7 +8,7 @@
     <uses-feature android:glEsVersion="0x00030001" android:required="true" />
 
     <application
-        android:label="VidUltra"
+        android:label="ProCam"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:hardwareAccelerated="true">

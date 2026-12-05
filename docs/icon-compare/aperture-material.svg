@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- ==================================================== leather -->
+    <linearGradient id="leather" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#3B4046"/>
+      <stop offset="0.42" stop-color="#22262B"/>
+      <stop offset="1" stop-color="#0D0F12"/>
+    </linearGradient>
+    <radialGradient id="sheen" cx="0.28" cy="0.1" r="0.9">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.12"/>
+      <stop offset="0.4" stop-color="#ffffff" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.28"/>
+    </radialGradient>
+    <filter id="grain" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
+      <feTurbulence type="fractalNoise" baseFrequency="1.35" numOctaves="3" seed="7" result="n"/>
+      <feColorMatrix in="n" type="saturate" values="0" result="g"/>
+      <feComponentTransfer in="g" result="t">
+        <feFuncA type="linear" slope="0.30" intercept="0"/>
+      </feComponentTransfer>
+      <feComposite in="t" in2="SourceGraphic" operator="in" result="grainIn"/>
+      <feBlend in="SourceGraphic" in2="grainIn" mode="soft-light"/>
+    </filter>
+    <linearGradient id="rimMetal" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#97A2AF"/>
+      <stop offset="0.14" stop-color="#5C6672"/>
+      <stop offset="0.5" stop-color="#38404A"/>
+      <stop offset="0.86" stop-color="#232931"/>
+      <stop offset="1" stop-color="#4F5964"/>
+    </linearGradient>
+    <linearGradient id="stitchHi" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#C9B48C" stop-opacity="0.95"/>
+      <stop offset="0.45" stop-color="#8E7C5C" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#5B4E3A" stop-opacity="0.55"/>
+    </linearGradient>
+    <!-- ==================================================== brass -->
+    <linearGradient id="brass" x1="0" y1="257.3" x2="0.1" y2="1164.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F6D97B"/>
+      <stop offset="0.24" stop-color="#EFC044"/>
+      <stop offset="0.58" stop-color="#E0A72A"/>
+      <stop offset="1" stop-color="#BC8210"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="496.2" cy="461.4" r="544.1"
+                    gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF6CE" stop-opacity="0.5"/>
+      <stop offset="0.4" stop-color="#FFE487" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.3"/>
+    </radialGradient>
+    <filter id="brush" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
+      <feTurbulence type="fractalNoise" baseFrequency="0.008 0.85" numOctaves="3" seed="3" result="n"/>
+      <feColorMatrix in="n" type="saturate" values="0" result="g"/>
+      <feComponentTransfer in="g" result="t">
+        <feFuncA type="linear" slope="0.20" intercept="0"/>
+      </feComponentTransfer>
+      <feComposite in="t" in2="SourceGraphic" operator="in" result="br"/>
+      <feBlend in="SourceGraphic" in2="br" mode="overlay"/>
+    </filter>
+    <filter id="bladeShadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="7" stdDeviation="10" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+    <filter id="lampGlow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <!-- ==================================================== lamp -->
+    <radialGradient id="lampBody" cx="865.2" cy="113.1"
+                    r="43.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF9E92"/>
+      <stop offset="0.3" stop-color="#F53C32"/>
+      <stop offset="0.75" stop-color="#CE1219"/>
+      <stop offset="1" stop-color="#7A070D"/>
+    </radialGradient>
+    <radialGradient id="lampSpec" cx="862.3" cy="111.7"
+                    r="34.7" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.9"/>
+      <stop offset="0.3" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <clipPath id="tile">
+    <rect x="0" y="0" width="1024" height="1024" rx="174.1"/>
+  </clipPath>
+
+  <g clip-path="url(#tile)">
+
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#leather)" filter="url(#grain)"/>
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#sheen)"/>
+    <!-- saddle stitch -->
+    <path d="M 174.11652794292507 17.0 H 849.8834720570749 A 157.11652794292507 157.11652794292507 0 0 1 1007.0 174.11652794292507 V 849.8834720570749 A 157.11652794292507 157.11652794292507 0 0 1 849.8834720570749 1007.0 H 174.11652794292507 A 157.11652794292507 157.11652794292507 0 0 1 17.0 849.8834720570749 V 174.11652794292507 A 157.11652794292507 157.11652794292507 0 0 1 174.11652794292507 17.0 Z" fill="none" stroke="url(#stitchHi)" stroke-width="2.6"
+          stroke-dasharray="12.0 9.0" stroke-linecap="round" stroke-opacity="0.9"/>
+    <path d="M 174.11652794292507 17.0 H 849.8834720570749 A 157.11652794292507 157.11652794292507 0 0 1 1007.0 174.11652794292507 V 849.8834720570749 A 157.11652794292507 157.11652794292507 0 0 1 849.8834720570749 1007.0 H 174.11652794292507 A 157.11652794292507 157.11652794292507 0 0 1 17.0 849.8834720570749 V 174.11652794292507 A 157.11652794292507 157.11652794292507 0 0 1 174.11652794292507 17.0 Z" fill="none" stroke="#000000" stroke-width="4.4" stroke-opacity="0.45"
+          stroke-dasharray="12.0 9.0" stroke-linecap="round" transform="translate(0,1.6)"/>
+    <!-- metal edge, lit from above -->
+    <rect x="2.5" y="2.5" width="1019.0" height="1019.0"
+          rx="171.6" fill="none" stroke="url(#rimMetal)" stroke-width="5.0"/>
+    <rect x="6.0" y="6.0" width="1012.0"
+          height="1012.0" rx="168.1"
+          fill="none" stroke="#000000" stroke-opacity="0.5" stroke-width="2"/>
+
+
+    <!-- brushed brass blades, identical polygons, lit cutting edge -->
+    <g filter="url(#bladeShadow)">
+      <g filter="url(#brush)" fill="url(#brass)">
+      <path d="M 141.55 687.79 L 134.39 678.81 L -4.41 445.03 L -4.41 391.15 L 30.14 359.04 A 453.43 453.43 0 0 1 81.27 322.51 A 453.43 453.43 0 0 1 104.41 309.12 A 453.43 453.43 0 0 1 156.77 284.77 A 453.43 453.43 0 0 1 201.82 270.15 L 255.39 259.20 L 295.57 255.54 L 340.93 256.76 L 338.95 266.05 L 234.24 494.95 L 141.55 687.79 Z"/>
+      <path d="M 205.77 858.25 L -3.20 848.06 L -3.96 502.72 L 11.41 525.09 L 201.36 846.54 L 206.23 855.06 L 205.77 858.25 Z"/>
+      <path d="M 295.88 1025.07 L 155.55 1022.63 L 128.76 1018.98 L 92.23 1006.80 L 58.14 984.88 L 44.29 972.25 L 28.46 952.77 L 10.20 919.90 L -0.76 878.19 L 75.49 880.17 L 234.69 889.91 L 372.59 889.91 L 371.82 895.54 L 298.77 1023.39 L 295.88 1025.07 Z"/>
+      <path d="M 740.30 559.94 L 400.59 536.81 L 246.41 536.05 L 369.39 263.31 L 372.28 259.20 L 375.02 259.20 L 424.94 268.94 L 483.39 288.42 A 453.43 453.43 0 0 1 535.74 313.99 A 453.43 453.43 0 0 1 596.62 355.39 A 453.43 453.43 0 0 1 643.35 398.46 A 453.43 453.43 0 0 1 679.88 442.29 A 453.43 453.43 0 0 1 717.62 503.17 A 453.43 453.43 0 0 1 740.76 555.53 L 740.30 559.94 Z"/>
+      <path d="M 644.11 1025.07 L 332.10 1025.07 L 330.43 1023.39 L 499.82 727.97 L 503.32 730.86 L 661.61 1003.61 L 660.39 1007.56 L 644.11 1025.07 Z"/>
+      <path d="M 681.85 980.01 L 677.44 977.12 L 509.41 683.38 L 442.44 574.10 L 440.47 567.25 L 750.50 588.40 A 453.43 453.43 0 0 1 760.24 626.15 A 453.43 453.43 0 0 1 767.54 684.59 A 453.43 453.43 0 0 1 767.54 740.91 A 453.43 453.43 0 0 1 760.24 798.14 A 453.43 453.43 0 0 1 748.06 846.84 A 453.43 453.43 0 0 1 731.02 893.11 A 453.43 453.43 0 0 1 707.88 939.38 L 681.85 980.01 Z"/>
+      </g>
+      <g fill="url(#glow)">
+      <path d="M 141.55 687.79 L 134.39 678.81 L -4.41 445.03 L -4.41 391.15 L 30.14 359.04 A 453.43 453.43 0 0 1 81.27 322.51 A 453.43 453.43 0 0 1 104.41 309.12 A 453.43 453.43 0 0 1 156.77 284.77 A 453.43 453.43 0 0 1 201.82 270.15 L 255.39 259.20 L 295.57 255.54 L 340.93 256.76 L 338.95 266.05 L 234.24 494.95 L 141.55 687.79 Z"/>
+      <path d="M 205.77 858.25 L -3.20 848.06 L -3.96 502.72 L 11.41 525.09 L 201.36 846.54 L 206.23 855.06 L 205.77 858.25 Z"/>
+      <path d="M 295.88 1025.07 L 155.55 1022.63 L 128.76 1018.98 L 92.23 1006.80 L 58.14 984.88 L 44.29 972.25 L 28.46 952.77 L 10.20 919.90 L -0.76 878.19 L 75.49 880.17 L 234.69 889.91 L 372.59 889.91 L 371.82 895.54 L 298.77 1023.39 L 295.88 1025.07 Z"/>
+      <path d="M 740.30 559.94 L 400.59 536.81 L 246.41 536.05 L 369.39 263.31 L 372.28 259.20 L 375.02 259.20 L 424.94 268.94 L 483.39 288.42 A 453.43 453.43 0 0 1 535.74 313.99 A 453.43 453.43 0 0 1 596.62 355.39 A 453.43 453.43 0 0 1 643.35 398.46 A 453.43 453.43 0 0 1 679.88 442.29 A 453.43 453.43 0 0 1 717.62 503.17 A 453.43 453.43 0 0 1 740.76 555.53 L 740.30 559.94 Z"/>
+      <path d="M 644.11 1025.07 L 332.10 1025.07 L 330.43 1023.39 L 499.82 727.97 L 503.32 730.86 L 661.61 1003.61 L 660.39 1007.56 L 644.11 1025.07 Z"/>
+      <path d="M 681.85 980.01 L 677.44 977.12 L 509.41 683.38 L 442.44 574.10 L 440.47 567.25 L 750.50 588.40 A 453.43 453.43 0 0 1 760.24 626.15 A 453.43 453.43 0 0 1 767.54 684.59 A 453.43 453.43 0 0 1 767.54 740.91 A 453.43 453.43 0 0 1 760.24 798.14 A 453.43 453.43 0 0 1 748.06 846.84 A 453.43 453.43 0 0 1 731.02 893.11 A 453.43 453.43 0 0 1 707.88 939.38 L 681.85 980.01 Z"/>
+      </g>
+      <g fill="none" stroke="#FFF3C9" stroke-opacity="0.5" stroke-width="1.6">
+      <path d="M 141.55 687.79 L 134.39 678.81 L -4.41 445.03 L -4.41 391.15 L 30.14 359.04 A 453.43 453.43 0 0 1 81.27 322.51 A 453.43 453.43 0 0 1 104.41 309.12 A 453.43 453.43 0 0 1 156.77 284.77 A 453.43 453.43 0 0 1 201.82 270.15 L 255.39 259.20 L 295.57 255.54 L 340.93 256.76 L 338.95 266.05 L 234.24 494.95 L 141.55 687.79 Z"/>
+      <path d="M 205.77 858.25 L -3.20 848.06 L -3.96 502.72 L 11.41 525.09 L 201.36 846.54 L 206.23 855.06 L 205.77 858.25 Z"/>
+      <path d="M 295.88 1025.07 L 155.55 1022.63 L 128.76 1018.98 L 92.23 1006.80 L 58.14 984.88 L 44.29 972.25 L 28.46 952.77 L 10.20 919.90 L -0.76 878.19 L 75.49 880.17 L 234.69 889.91 L 372.59 889.91 L 371.82 895.54 L 298.77 1023.39 L 295.88 1025.07 Z"/>
+      <path d="M 740.30 559.94 L 400.59 536.81 L 246.41 536.05 L 369.39 263.31 L 372.28 259.20 L 375.02 259.20 L 424.94 268.94 L 483.39 288.42 A 453.43 453.43 0 0 1 535.74 313.99 A 453.43 453.43 0 0 1 596.62 355.39 A 453.43 453.43 0 0 1 643.35 398.46 A 453.43 453.43 0 0 1 679.88 442.29 A 453.43 453.43 0 0 1 717.62 503.17 A 453.43 453.43 0 0 1 740.76 555.53 L 740.30 559.94 Z"/>
+      <path d="M 644.11 1025.07 L 332.10 1025.07 L 330.43 1023.39 L 499.82 727.97 L 503.32 730.86 L 661.61 1003.61 L 660.39 1007.56 L 644.11 1025.07 Z"/>
+      <path d="M 681.85 980.01 L 677.44 977.12 L 509.41 683.38 L 442.44 574.10 L 440.47 567.25 L 750.50 588.40 A 453.43 453.43 0 0 1 760.24 626.15 A 453.43 453.43 0 0 1 767.54 684.59 A 453.43 453.43 0 0 1 767.54 740.91 A 453.43 453.43 0 0 1 760.24 798.14 A 453.43 453.43 0 0 1 748.06 846.84 A 453.43 453.43 0 0 1 731.02 893.11 A 453.43 453.43 0 0 1 707.88 939.38 L 681.85 980.01 Z"/>
+      </g>
+    </g>
+  </g>
+    <circle cx="875.5" cy="128.5" r="40.2" fill="#F2261E"
+            opacity="0.45" filter="url(#lampGlow)"/>
+    <circle cx="875.5" cy="128.5" r="36.5" fill="url(#lampBody)"/>
+    <circle cx="875.5" cy="128.5" r="36.5" fill="url(#lampSpec)"/>
+    <circle cx="875.5" cy="128.5" r="36.5" fill="none"
+            stroke="#000000" stroke-opacity="0.35" stroke-width="1.6"/>
+</svg>

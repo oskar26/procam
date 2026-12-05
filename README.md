@@ -1,6 +1,6 @@
-<p align="center"><img src="docs/icon.png" width="128" alt="VidUltra icon"></p>
+<p align="center"><img src="docs/icon.svg" width="128" alt="ProCam icon"></p>
 
-<h1 align="center">VidUltra</h1>
+<h1 align="center">ProCam</h1>
 
 <p align="center"><b>RAW video camera for Android.</b><br>
 Every frame is developed from the sensor's RAW data on the GPU and recorded as 10-bit HEVC —
@@ -8,14 +8,14 @@ with gyro stabilization, film-like noise reduction, an iPhone-style auto look an
 
 <p align="center"><img src="docs/screenshots/viewfinder.jpg" alt="Viewfinder"></p>
 
-> **Beta. Snapdragon 8 Gen 2 or equivalent required.** VidUltra works only on phones with a Snapdragon chip —
+> **Beta. Snapdragon 8 Gen 2 or equivalent required.** ProCam works only on phones with a Snapdragon chip —
 > MediaTek and Exynos phones are not supported because of hardware limitations. See [Requirements](#requirements).
 > Expect rough edges and please report them (see [Reporting a problem](#reporting-a-problem)).
 
 ## Why
 
 Phone cameras run every video through heavy sharpening, smoothing and HDR processing that you can't turn off.
-VidUltra skips the phone's video pipeline: it reads the RAW sensor frames itself and develops them like a
+ProCam skips the phone's video pipeline: it reads the RAW sensor frames itself and develops them like a
 cinema camera would, so the picture is soft, natural and "creamy" like film or a mirrorless camera —
 or a flat log image ready for grading.
 
@@ -58,7 +58,7 @@ or a flat log image ready for grading.
 - **Snapdragon 8 Gen 2 or equivalent (or newer).** Every frame is developed from RAW on the GPU, which needs
   flagship-class graphics; on older or mid-range chips recording drops well below the chosen frame rate.
 - **Snapdragon only.** Phones with MediaTek or Exynos chips are not supported — they have hardware limitations
-  and VidUltra will not work on them.
+  and ProCam will not work on them.
 - Android 13 or newer.
 - A camera that offers RAW capture to apps (Camera2 `RAW` capability).
 - A 10-bit HEVC encoder is used when the phone has one, otherwise H.264 8-bit.
@@ -68,6 +68,8 @@ The app checks all of this at start and only offers the resolutions, frame rates
 ## Install
 
 Download the APK from [Releases](../../releases) and open it on your phone (allow installing from your browser or file manager when asked).
+
+Recordings are saved to `DCIM/ProCam`.
 
 ## Reporting a problem
 
@@ -87,6 +89,20 @@ and serial numbers are removed before it leaves the app. You can read the whole 
 ```
 
 Needs JDK 17+ and the Android SDK (API 35). Without signing settings, release builds are signed with the debug key.
+
+Every push and every pull request builds a fresh APK in GitHub Actions — download it from the
+**Artifacts** section of the workflow run. Pushing a tag (`v0.1.0`, …) also publishes a GitHub
+Release with the APK and its SHA-256 checksum.
+
+To sign with your own key instead of the debug key, add four repository secrets and the workflow
+uses them automatically:
+
+| Secret | Content |
+|---|---|
+| `PROCAM_KEYSTORE_BASE64` | your `.jks`, base64-encoded (`base64 -w0 procam.jks`) |
+| `PROCAM_KEYSTORE_PASSWORD` | keystore password |
+| `PROCAM_KEY_ALIAS` | key alias |
+| `PROCAM_KEY_PASSWORD` | key password |
 
 ## License
 
