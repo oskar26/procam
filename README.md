@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/icon.png" width="128" alt="ProCam icon"></p>
+<p align="center"><img src="docs/icon.svg" width="128" alt="ProCam icon"></p>
 
 <h1 align="center">ProCam</h1>
 
@@ -68,6 +68,8 @@ The app checks all of this at start and only offers the resolutions, frame rates
 ## Install
 
 Download the APK from [Releases](../../releases) and open it on your phone (allow installing from your browser or file manager when asked).
+
+Recordings are saved to `DCIM/ProCam`.
 
 ## Reporting a problem
 
