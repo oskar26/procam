@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 import android.content.Context;
 import android.hardware.Sensor;
@@ -17,7 +17,7 @@ import android.util.Log;
  * timestamped on the sensor clock (CLOCK_BOOTTIME, the same clock as Camera2 REALTIME).
  */
 final class Gyro implements SensorEventListener, OrientationSource {
-    private static final String TAG = "VIDULTRA";
+    private static final String TAG = "PROCAM";
     private static final int CAP = 4096;          // ~10 s at 400 Hz
 
     private final SensorManager sm;

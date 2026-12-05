@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 /**
  * Video auto-exposure that moves like a cinema camera operator instead of stock AE.

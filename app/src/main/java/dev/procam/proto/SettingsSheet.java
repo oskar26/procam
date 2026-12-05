@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 import android.content.Context;
 import android.graphics.Canvas;

@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 import android.annotation.SuppressLint;
 import android.media.AudioFormat;
@@ -14,7 +14,7 @@ import java.nio.ByteBuffer;
 
 /** 48 kHz stereo AAC-LC at 256 kbps, matching Motion Cam Pro's audio track. */
 final class AudioEncoder implements Runnable {
-    private static final String TAG = "VIDULTRA";
+    private static final String TAG = "PROCAM";
     private static final int RATE = 48000;
     private static final int CHANNELS = 2;
 

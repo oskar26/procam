@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 /**
  * A damped spring, the motion model iOS uses for its interface animations: the value is pulled

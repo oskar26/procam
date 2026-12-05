@@ -1,10 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- themed (Material You) icon: the beam and prism as a single-colour silhouette -->
+<!--
+  Themed (Material You) icon: the ProCam lens as a single-colour silhouette.
+  Chrome bezel with a machined gap, glass disc, seven aperture blades and the
+  open iris. The lens is 63 dp across, centred in the 108 dp safe zone, the
+  same size as in ic_launcher_art.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.6" android:strokeLineCap="round"
-        android:pathData="M24,48 L50,57" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M54,47 L61,62 L47,62 Z" />
-    <path android:fillColor="#FFFFFFFF" android:fillAlpha="0.85"
-        android:pathData="M58,55 C66,52 70,44 78,46 C84,48 84,56 79,60 C74,64 78,70 84,72 L84,76 C74,76 68,68 72,62 C76,56 72,52 66,56 C63,58 61,58 58,57 Z" />
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1024" android:viewportHeight="1024">
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M512,212 A300,300 0 1,1 512,812 A300,300 0 1,1 512,212 Z M512,262 A250,250 0 1,1 512,762 A250,250 0 1,1 512,262 Z" />
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M512,266 A246,246 0 1,1 512,758 A246,246 0 1,1 512,266 Z M594.66,552.38 L531.97,601.81 L454.24,583.61 L420,511.49 L455.04,439.75 L532.97,422.42 L595.11,472.55 Z M602.15,510.93 L756.98,509.09 L756.93,517.64 L602.14,514.08 Z M569.05,581.82 L667.02,701.72 L660.3,707.02 L566.58,583.77 Z M492.98,600.13 L460.32,751.49 L451.99,749.54 L489.92,599.41 Z M431.24,552.08 L292.54,620.91 L288.87,613.19 L429.89,549.24 Z M430.31,473.85 L290.02,408.33 L293.77,400.64 L431.69,471.02 Z M490.9,424.34 L454.65,273.81 L463,271.95 L493.97,423.66 Z M567.37,440.85 L662.47,318.65 L669.13,324.02 L569.82,442.82 Z" />
 </vector>

@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 import android.content.Context;
 import android.os.Build;
@@ -25,7 +25,7 @@ import java.util.regex.Pattern;
  * user copies or shares, scrubbed of anything personal.
  */
 final class DiagLog {
-    private static final String TAG = "VIDULTRA";
+    private static final String TAG = "PROCAM";
     private static final int KEEP_LINES = 3000;
     private static final long ROTATE_BYTES = 768 * 1024;
 
@@ -157,7 +157,7 @@ final class DiagLog {
      */
     static synchronized String report(Context c, Settings st, DeviceSetup setup) {
         StringBuilder b = new StringBuilder();
-        b.append("=== VidUltra diagnostic log ===\n");
+        b.append("=== ProCam diagnostic log ===\n");
         b.append("Created: ").append(now()).append('\n');
         try {
             android.content.pm.PackageInfo pi = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);

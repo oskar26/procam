@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -32,7 +32,7 @@ final class Settings {
     private final SharedPreferences prefs;
 
     Settings(Context c) {
-        prefs = c.getSharedPreferences("vidultra", Context.MODE_PRIVATE);
+        prefs = c.getSharedPreferences("procam", Context.MODE_PRIVATE);
         res = clamp(prefs.getInt("res", 0), RES_NAMES.length);
         aspect = clamp(prefs.getInt("aspect", 0), ASPECT_NAMES.length);
         fps = clamp(prefs.getInt("fps", 0), FPS.length);

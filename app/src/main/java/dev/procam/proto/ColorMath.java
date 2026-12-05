@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraMetadata;
@@ -12,7 +12,7 @@ import android.util.Rational;
  * white-balanced camera RGB to ARRI Wide Gamut 3 (D65).
  */
 final class ColorMath {
-    private static final String TAG = "VIDULTRA";
+    private static final String TAG = "PROCAM";
 
     // ARRI Wide Gamut 3 -> XYZ (D65)
     private static final float[] AWG3_TO_XYZ = {

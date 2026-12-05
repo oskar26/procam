@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 import android.opengl.GLES30;
 import android.util.Log;
@@ -19,7 +19,7 @@ import android.util.Log;
  * in output space (row = output y, top down), so it follows the stabilized picture.
  */
 final class NoiseReducer {
-    private static final String TAG = "VIDULTRA";
+    private static final String TAG = "PROCAM";
 
     // longest temporal history (noise / sqrt(2n-1) when static): adaptive, from bright scenes
     // (little noise to remove, so less lag) to dark ones

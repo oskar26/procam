@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 /** Unit quaternion helpers, [w, x, y, z], double precision. */
 final class Quat {

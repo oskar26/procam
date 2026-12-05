@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 import android.Manifest;
 import android.app.Activity;
@@ -24,13 +24,13 @@ import android.widget.FrameLayout;
  * Settings apply live where the pipeline allows; format changes (resolution, aspect, frame
  * rate, bitrate, codec) restart the activity, which rebuilds the camera and encoder setup.
  * Recording can also be driven from adb:
- * {@code am broadcast -a dev.vidultra.proto.RECORD -p dev.vidultra.proto --ez on true}.
+ * {@code am broadcast -a dev.procam.proto.RECORD -p dev.procam.proto --ez on true}.
  */
 public class MainActivity extends Activity {
-    static final String ACTION_RECORD = "dev.vidultra.proto.RECORD";
-    static final String ACTION_VIEW = "dev.vidultra.proto.VIEW";
+    static final String ACTION_RECORD = "dev.procam.proto.RECORD";
+    static final String ACTION_VIEW = "dev.procam.proto.VIEW";
     /** extra "src": cm | isp | fm */
-    static final String ACTION_MATRIX = "dev.vidultra.proto.MATRIX";
+    static final String ACTION_MATRIX = "dev.procam.proto.MATRIX";
 
     private Engine engine;
     private Settings settings;
@@ -281,12 +281,12 @@ public class MainActivity extends Activity {
             if (share) {
                 Intent send = new Intent(Intent.ACTION_SEND);
                 send.setType("text/plain");
-                send.putExtra(Intent.EXTRA_SUBJECT, "VidUltra diagnostic log");
+                send.putExtra(Intent.EXTRA_SUBJECT, "ProCam diagnostic log");
                 send.putExtra(Intent.EXTRA_TEXT, text);
                 startActivity(Intent.createChooser(send, "Share diagnostic log"));
             } else {
                 android.content.ClipboardManager cb = getSystemService(android.content.ClipboardManager.class);
-                android.content.ClipData clip = android.content.ClipData.newPlainText("VidUltra diagnostic log", text);
+                android.content.ClipData clip = android.content.ClipData.newPlainText("ProCam diagnostic log", text);
                 cb.setPrimaryClip(clip);
                 // Android 13+ confirms a copy itself
                 if (android.os.Build.VERSION.SDK_INT < 33) {
@@ -488,7 +488,7 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ gallery
 
-    /** The last recording (or the newest VidUltra video) in the gallery app; swipe for others. */
+    /** The last recording (or the newest ProCam video) in the gallery app; swipe for others. */
     private void openGallery() {
         android.net.Uri uri = lastVideo != null ? lastVideo : newestVideo();
         if (uri == null) {
@@ -510,7 +510,7 @@ public class MainActivity extends Activity {
                 Bitmap bm = getContentResolver().loadThumbnail(uri, new Size(192, 192), null);
                 runOnUiThread(() -> ui.setThumbnail(bm));
             } catch (Exception e) {
-                android.util.Log.w("VIDULTRA", "thumbnail: " + e);
+                android.util.Log.w("PROCAM", "thumbnail: " + e);
             }
         }, "thumb").start();
     }
@@ -520,7 +520,7 @@ public class MainActivity extends Activity {
                 android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY);
         try (android.database.Cursor c = getContentResolver().query(coll,
                 new String[]{android.provider.MediaStore.Video.Media._ID},
-                android.provider.MediaStore.Video.Media.RELATIVE_PATH + " LIKE ?", new String[]{"DCIM/VidUltra%"},
+                android.provider.MediaStore.Video.Media.RELATIVE_PATH + " LIKE ?", new String[]{"DCIM/ProCam%"},
                 android.provider.MediaStore.Video.Media.DATE_ADDED + " DESC")) {
             if (c != null && c.moveToFirst()) return android.content.ContentUris.withAppendedId(coll, c.getLong(0));
         }

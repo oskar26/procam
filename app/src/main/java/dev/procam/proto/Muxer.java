@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 import android.media.MediaCodec;
 import android.media.MediaFormat;
@@ -12,7 +12,7 @@ import java.util.List;
 
 /** MP4 muxer that waits for both tracks before starting and buffers early samples. */
 final class Muxer {
-    private static final String TAG = "VIDULTRA";
+    private static final String TAG = "PROCAM";
 
     private static final class Pending {
         final boolean video;

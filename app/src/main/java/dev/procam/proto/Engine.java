@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
@@ -65,7 +65,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Device differences are resolved by {@link DeviceSetup}; all GL work runs on the "gl" thread.
  */
 final class Engine {
-    private static final String TAG = "VIDULTRA";
+    private static final String TAG = "PROCAM";
 
     private static final int EGL_GL_COLORSPACE_KHR = 0x309D;
     private static final int EGL_GL_COLORSPACE_BT2020_HLG_EXT = 0x3540;
@@ -2055,12 +2055,12 @@ final class Engine {
             String name = new SimpleDateFormat("yyMMdd_HHmmss", Locale.US).format(new Date());
             boolean hlg = recordLog && logCurve == ColorSpaces.HLG;
             String base = "VU_" + name + (recordLog ? "_" + logTag : "_Rec709");
-            outputPath = "DCIM/VidUltra/" + base + ".mp4";
+            outputPath = "DCIM/ProCam/" + base + ".mp4";
             android.content.ContentResolver cr = context.getContentResolver();
             android.content.ContentValues cv = new android.content.ContentValues();
             cv.put(android.provider.MediaStore.Video.Media.DISPLAY_NAME, base + ".mp4");
             cv.put(android.provider.MediaStore.Video.Media.MIME_TYPE, "video/mp4");
-            cv.put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "DCIM/VidUltra");
+            cv.put(android.provider.MediaStore.Video.Media.RELATIVE_PATH, "DCIM/ProCam");
             cv.put(android.provider.MediaStore.Video.Media.IS_PENDING, 1);
             android.net.Uri uri = cr.insert(android.provider.MediaStore.Video.Media.getContentUri(
                     android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY), cv);
