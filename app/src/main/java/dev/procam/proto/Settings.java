@@ -34,6 +34,9 @@ final class Settings {
             CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT};
     static final String[] FOCUS_NAMES = {"Auto", "∞", "2 m", "1 m", "0.5 m"};
     static final float[] FOCUS_DIOPTERS = {-1f, 0f, 0.5f, 1f, 2f};
+    /** Video audio input, in the order the settings sheet can show it. */
+    static final String[] AUDIO_SOURCE_NAMES = {"Auto", "Built-in", "Wired", "USB", "Bluetooth"};
+    static final String[] AUDIO_SOURCE_IDS = {"auto", "builtin", "wired", "usb", "bluetooth"};
 
     // restart-level
     int res, aspect, fps, bitrate = 1, codec;
@@ -49,6 +52,8 @@ final class Settings {
     int logProfile, gamut = -1, grain, flicker, denoise = 1;
     String camera = "";   // lens (camera id); "" = automatic (the main back camera)
     float zoom = 1f;      // CONTROL_ZOOM_RATIO, 1 = main lens
+    /** capture path for the audio track: one of {@link #AUDIO_SOURCE_IDS}. */
+    String audioSource = "auto";
 
     private final SharedPreferences prefs;
 
@@ -83,6 +88,7 @@ final class Settings {
         flicker = clamp(prefs.getInt("flicker", defaultFlicker()), FLICKER_NAMES.length);
         camera = prefs.getString("camera", "");
         zoom = prefs.getFloat("zoom", 1f);
+        audioSource = normalizeAudioSource(prefs.getString("audioSource", "auto"));
     }
 
     void save() {
@@ -97,7 +103,47 @@ final class Settings {
                 .putBoolean("manualExposure", manualExposure).putInt("manualIso", manualIso)
                 .putInt("manualShutter", manualShutter).putInt("wb", wb).putInt("manualFocus", manualFocus)
                 .putFloat("zoom", zoom)
-                .putString("camera", camera).apply();
+                .putString("camera", camera)
+                .putString("audioSource", audioSource).apply();
+    }
+
+    /** Accept a persisted/UI value only if it is one of the known source ids. */
+    static String normalizeAudioSource(String id) {
+        if (id != null) {
+            for (String known : AUDIO_SOURCE_IDS) if (known.equals(id)) return id;
+        }
+        return "auto";
+    }
+
+    static int audioSourceIndex(String id) {
+        String s = normalizeAudioSource(id);
+        for (int k = 0; k < AUDIO_SOURCE_IDS.length; k++) {
+            if (AUDIO_SOURCE_IDS[k].equals(s)) return k;
+        }
+        return 0;
+    }
+
+    static String audioSourceLabel(String id) {
+        return AUDIO_SOURCE_NAMES[audioSourceIndex(id)];
+    }
+
+    /** Settings UI helper: set + persist a source id, returning whether it changed. */
+    boolean setAudioSource(String id) {
+        String next = normalizeAudioSource(id);
+        boolean changed = !next.equals(audioSource);
+        audioSource = next;
+        save();
+        return changed;
+    }
+
+    /** Settings UI helper for an index into {@link #AUDIO_SOURCE_NAMES}. */
+    boolean setAudioSourceIndex(int index) {
+        if (index < 0 || index >= AUDIO_SOURCE_IDS.length) return false;
+        return setAudioSource(AUDIO_SOURCE_IDS[index]);
+    }
+
+    String audioSourceLabel() {
+        return audioSourceLabel(audioSource);
     }
 
     private static int clamp(int v, int n) {

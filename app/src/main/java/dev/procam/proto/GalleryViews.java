@@ -11,6 +11,7 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.SystemClock;
 import android.text.TextPaint;
@@ -26,6 +27,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.util.ArrayList;
+import java.util.Locale;
 
 /**
  * Shared look, icons and custom views for {@link GalleryActivity}. The palette and typography
@@ -367,6 +369,7 @@ class GalleryIconButton extends View {
     private int icon;
     private int bgColor;
     private int iconColor;
+    private float iconScale = 0.44f;
 
     GalleryIconButton(Context c, int icon, int bgColor, int iconColor) {
         super(c);
@@ -384,6 +387,11 @@ class GalleryIconButton extends View {
 
     void setIconColor(int color) {
         iconColor = color;
+        invalidate();
+    }
+
+    void setIconScale(float scale) {
+        iconScale = scale;
         invalidate();
     }
 
@@ -411,7 +419,7 @@ class GalleryIconButton extends View {
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(isPressed() ? GalleryStyle.mix(bgColor, 0xFFFFFFFF, 0.10f) : bgColor);
         canvas.drawCircle(cx, cy, s / 2f, paint);
-        GalleryIcons.draw(canvas, paint, icon, cx, cy, s * 0.44f, iconColor);
+        GalleryIcons.draw(canvas, paint, icon, cx, cy, s * iconScale, iconColor);
     }
 }
 
@@ -1184,28 +1192,49 @@ interface GalleryThumbTarget {
     void setThumbnail(Bitmap bm);
 }
 
-/** Compact 16:9 thumbnail for list rows: image and duration pill only. */
+/** Compact 16:9 thumbnail for list rows: image, duration pill and an optional log-profile badge. */
 class GalleryMiniThumb extends View implements GalleryThumbTarget {
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint image = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final Paint border = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint pillText = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private final TextPaint badgeText = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final RectF thumbRect = new RectF();
+    private final RectF borderRect = new RectF();
     private final RectF pillRect = new RectF();
+    private final RectF badgeRect = new RectF();
     private final Matrix matrix = new Matrix();
     private final float radius;
+    private final float pillHeight;
+    private final float badgeHeight;
     private Bitmap bitmap;
     private BitmapShader shader;
     private Bitmap shaderBitmap;
     private String durationText = "";
+    private String badgeLabel = "";
     private float pillWidth;
+    private float badgeWidth;
 
     GalleryMiniThumb(Context c) {
         super(c);
         radius = GalleryStyle.dp(c, 12);
+        pillHeight = GalleryStyle.dp(c, 18);
+        badgeHeight = GalleryStyle.dp(c, 16);
         pillText.setTypeface(GalleryStyle.SEMIBOLD);
         pillText.setTextSize(GalleryStyle.sp(c, 9.5f));
+        pillText.setTextAlign(Paint.Align.CENTER);
         pillText.setColor(GalleryStyle.BG);
+
+        badgeText.setTypeface(GalleryStyle.SEMIBOLD);
+        badgeText.setTextSize(GalleryStyle.sp(c, 9f));
+        badgeText.setTextAlign(Paint.Align.CENTER);
+        badgeText.setLetterSpacing(0.06f);
+        badgeText.setColor(GalleryStyle.YELLOW);
+
+        border.setStyle(Paint.Style.STROKE);
+        border.setStrokeWidth(GalleryStyle.dp(c, 1f));
+        border.setColor(GalleryStyle.BORDER);
         setWillNotDraw(false);
     }
 
@@ -1213,6 +1242,16 @@ class GalleryMiniThumb extends View implements GalleryThumbTarget {
         durationText = duration == null ? "" : duration;
         pillWidth = durationText.isEmpty() ? 0f
                 : pillText.measureText(durationText) + GalleryStyle.dp(getContext(), 12);
+        invalidate();
+    }
+
+    /** Shows a small chip in the top-left corner; pass "" to hide it. */
+    void setBadge(String badge) {
+        String text = badge == null ? "" : badge.trim();
+        if (text.equals(badgeLabel)) return;
+        badgeLabel = text;
+        badgeWidth = text.isEmpty() ? 0f
+                : badgeText.measureText(text) + GalleryStyle.dp(getContext(), 10);
         invalidate();
     }
 
@@ -1238,8 +1277,8 @@ class GalleryMiniThumb extends View implements GalleryThumbTarget {
 
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
-        int defW = GalleryStyle.dp(getContext(), 118);
-        int defH = GalleryStyle.dp(getContext(), 66);
+        int defW = GalleryStyle.dp(getContext(), 120);
+        int defH = GalleryStyle.dp(getContext(), 68);
         int w = resolveSize(defW, widthSpec);
         int h = resolveSize(defH, heightSpec);
         setMeasuredDimension(Math.max(1, w), Math.max(1, h));
@@ -1249,9 +1288,7 @@ class GalleryMiniThumb extends View implements GalleryThumbTarget {
     protected void onSizeChanged(int w, int h, int oldW, int oldH) {
         super.onSizeChanged(w, h, oldW, oldH);
         thumbRect.set(0, 0, w, h);
-        float ph = GalleryStyle.dp(getContext(), 18);
-        float inset = GalleryStyle.dp(getContext(), 5);
-        pillRect.set(w - inset - pillWidth, h - inset - ph, w - inset, h - inset);
+        borderRect.set(0.5f, 0.5f, w - 0.5f, h - 0.5f);
         updateShader();
     }
 
@@ -1298,21 +1335,44 @@ class GalleryMiniThumb extends View implements GalleryThumbTarget {
                     thumbRect.centerY(), Math.min(thumbRect.width(), thumbRect.height()) * 0.34f,
                     GalleryStyle.GREY_DARK);
         }
+
+        float w = getWidth(), h = getHeight();
+        float inset = GalleryStyle.dp(getContext(), 6);
         if (!durationText.isEmpty() && pillWidth > 0) {
-            pillPaint.setColor(0xF2FFD60A);
+            pillRect.set(w - inset - pillWidth, h - inset - pillHeight, w - inset, h - inset);
+            pillPaint.setColor(GalleryStyle.YELLOW);
             canvas.drawRoundRect(pillRect, pillRect.height() / 2f, pillRect.height() / 2f, pillPaint);
-            pillText.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(durationText, pillRect.centerX(),
                     pillRect.centerY() - (pillText.ascent() + pillText.descent()) / 2f, pillText);
         }
+        if (!badgeLabel.isEmpty() && badgeWidth > 0) {
+            badgeRect.set(inset, inset, inset + badgeWidth, inset + badgeHeight);
+            pillPaint.setColor(0xCC000000);
+            canvas.drawRoundRect(badgeRect, badgeHeight / 2f, badgeHeight / 2f, pillPaint);
+            canvas.drawText(badgeLabel, badgeRect.centerX(),
+                    badgeRect.centerY() - (badgeText.ascent() + badgeText.descent()) / 2f, badgeText);
+        }
+        border.setColor(GalleryStyle.BORDER);
+        canvas.drawRoundRect(borderRect, radius, radius, border);
     }
 }
 
-/** One full-width row of the gallery list view: thumbnail, title, metadata and an info button. */
+/**
+ * One full-width card row of the gallery list view: a large 16:9 thumbnail with a duration pill,
+ * a one-line title, a compact date/size line and a small format chip. The card surface is inset
+ * vertically so consecutive rows keep a small gap and read as separate cards.
+ */
 class GalleryListRow extends LinearLayout {
-    private static final int THUMB_WIDTH_DP = 104;
-    private static final int THUMB_HEIGHT_DP = 58;
-    private static final int INFO_SIZE_DP = 34;
+    private static final int THUMB_WIDTH_DP = 120;
+    private static final int THUMB_HEIGHT_DP = 68;
+    private static final int THUMB_GAP_DP = 10;
+    private static final int INFO_SIZE_DP = 30;
+    private static final int INFO_GAP_DP = 2;
+    private static final int PAD_LEFT_DP = 10;
+    private static final int PAD_RIGHT_DP = 10;
+    private static final int PAD_VERTICAL_DP = 10;
+    private static final int CARD_GAP_DP = 4;
+    private static final int MIN_HEIGHT_DP = 88;
     private static final int COLUMN_MIN_WIDTH_DP = 72;
 
     private final GalleryMiniThumb thumb;
@@ -1323,14 +1383,20 @@ class GalleryListRow extends LinearLayout {
 
     GalleryListRow(Context c) {
         super(c);
+        int gap = GalleryStyle.dp(c, CARD_GAP_DP);
+        int pad = GalleryStyle.dp(c, PAD_VERTICAL_DP);
         setOrientation(HORIZONTAL);
         setGravity(Gravity.CENTER_VERTICAL);
         setBaselineAligned(false);
-        setPadding(GalleryStyle.dp(c, 10), GalleryStyle.dp(c, 10),
-                GalleryStyle.dp(c, 8), GalleryStyle.dp(c, 10));
-        setMinimumHeight(GalleryStyle.dp(c, 86));
-        setBackground(GalleryStyle.pressable(c, GalleryStyle.CARD, GalleryStyle.CARD_2,
-                16f, GalleryStyle.BORDER, 1f));
+        setPadding(GalleryStyle.dp(c, PAD_LEFT_DP), pad + gap,
+                GalleryStyle.dp(c, PAD_RIGHT_DP), pad + gap);
+        setMinimumHeight(GalleryStyle.dp(c, MIN_HEIGHT_DP));
+        // The ListView itself has no divider, so the breathing room between cards lives in the
+        // row: the card surface is inset by the gap while the row keeps that space transparent.
+        setBackground(new InsetDrawable(
+                GalleryStyle.pressable(c, GalleryStyle.CARD, GalleryStyle.CARD_2, 16f,
+                        GalleryStyle.BORDER, 1f),
+                0, gap, 0, gap));
         setClickable(true);
         setFocusable(true);
         // Always claim the full width the ListView offers. Without explicit AbsListView params a
@@ -1342,7 +1408,7 @@ class GalleryListRow extends LinearLayout {
         thumb = new GalleryMiniThumb(c);
         LayoutParams tlp = new LayoutParams(GalleryStyle.dp(c, THUMB_WIDTH_DP),
                 GalleryStyle.dp(c, THUMB_HEIGHT_DP));
-        tlp.setMarginEnd(GalleryStyle.dp(c, 11));
+        tlp.setMarginEnd(GalleryStyle.dp(c, THUMB_GAP_DP));
         addView(thumb, tlp);
 
         LinearLayout column = new LinearLayout(c);
@@ -1351,13 +1417,11 @@ class GalleryListRow extends LinearLayout {
         // Floor for the text block when the row is measured with a wrap-content spec; when the
         // row is full width the weight below supplies the real width.
         column.setMinimumWidth(GalleryStyle.dp(c, COLUMN_MIN_WIDTH_DP));
-        LayoutParams clp = new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        clp.setMarginEnd(GalleryStyle.dp(c, 2));
-        addView(column, clp);
+        addView(column, new LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         title = new TextView(c);
         title.setTextColor(GalleryStyle.WHITE);
-        title.setTextSize(14.5f);
+        title.setTextSize(15f);
         title.setTypeface(GalleryStyle.SEMIBOLD);
         title.setIncludeFontPadding(false);
         title.setSingleLine(true);
@@ -1376,7 +1440,7 @@ class GalleryListRow extends LinearLayout {
         meta.setEllipsize(TextUtils.TruncateAt.END);
         LayoutParams mlp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        mlp.topMargin = GalleryStyle.dp(c, 3);
+        mlp.topMargin = GalleryStyle.dp(c, 4);
         column.addView(meta, mlp);
 
         badge = new TextView(c);
@@ -1384,34 +1448,148 @@ class GalleryListRow extends LinearLayout {
         badge.setTextSize(9.5f);
         badge.setTypeface(GalleryStyle.SEMIBOLD);
         badge.setLetterSpacing(0.08f);
+        badge.setAllCaps(true);
         badge.setIncludeFontPadding(false);
         badge.setSingleLine(true);
         badge.setMaxLines(1);
         badge.setEllipsize(TextUtils.TruncateAt.END);
-        LayoutParams blp = new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+        badge.setPadding(GalleryStyle.dp(c, 7), GalleryStyle.dp(c, 2),
+                GalleryStyle.dp(c, 7), GalleryStyle.dp(c, 2));
+        badge.setBackground(GalleryStyle.rounded(c,
+                GalleryStyle.mix(GalleryStyle.CARD_2, GalleryStyle.YELLOW, 0.12f), 6f,
+                GalleryStyle.mix(GalleryStyle.BORDER, GalleryStyle.YELLOW, 0.22f), 1f));
+        LayoutParams blp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = GalleryStyle.dp(c, 3);
+        blp.topMargin = GalleryStyle.dp(c, 5);
         column.addView(badge, blp);
 
-        info = new GalleryIconButton(c, GalleryIcons.INFO, GalleryStyle.CARD_2, GalleryStyle.WHITE);
+        // No filled disc: the info action is a quiet grey glyph with a faint press state, so it
+        // reads as secondary and takes far less width from the title/meta column.
+        info = new GalleryIconButton(c, GalleryIcons.INFO, 0, GalleryStyle.GREY);
+        info.setIconScale(0.50f);
         info.setContentDescription("Recording information");
         LayoutParams ilp = new LayoutParams(GalleryStyle.dp(c, INFO_SIZE_DP),
                 GalleryStyle.dp(c, INFO_SIZE_DP));
-        ilp.setMarginStart(GalleryStyle.dp(c, 6));
+        ilp.setMarginStart(GalleryStyle.dp(c, INFO_GAP_DP));
         addView(info, ilp);
+    }
+
+    private static ArrayList<String> parts(String value) {
+        ArrayList<String> out = new ArrayList<>();
+        if (value == null) return out;
+        int start = 0;
+        while (start <= value.length()) {
+            int sep = value.indexOf(" \u00B7 ", start);
+            String part = (sep < 0 ? value.substring(start) : value.substring(start, sep)).trim();
+            if (!part.isEmpty()) out.add(part);
+            if (sep < 0) break;
+            start = sep + 3;
+        }
+        return out;
+    }
+
+    private static boolean looksLikeDate(String value) {
+        if (value == null || value.isEmpty()) return false;
+        boolean letters = false;
+        for (int i = 0; i < value.length(); i++) {
+            if (Character.isLetter(value.charAt(i))) {
+                letters = true;
+                break;
+            }
+        }
+        if (!letters) return false;
+        for (int i = 0; i <= value.length() - 4; i++) {
+            char a = value.charAt(i), b = value.charAt(i + 1);
+            if (!Character.isDigit(a) || !Character.isDigit(b)) continue;
+            if (!(a == '1' && b == '9') && !(a == '2' && b == '0')) continue;
+            if (Character.isDigit(value.charAt(i + 2)) && Character.isDigit(value.charAt(i + 3))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Returns "APPLE LOG", "LOG" or "" — the badge only exists when the clip is a log file. */
+    private static String logBadge(String name, String format) {
+        String hint = ((name == null ? "" : name) + " " + (format == null ? "" : format))
+                .toLowerCase(Locale.ENGLISH);
+        if (hint.contains("apple log") || hint.contains("applelog")
+                || hint.contains("apple_log")) return "APPLE LOG";
+        if (hint.contains("logc") || hint.contains("s-log") || hint.contains("slog")
+                || hint.contains("v-log") || hint.contains("vlog")
+                || hint.contains("f-log") || hint.contains("flog")
+                || hint.contains("c-log") || hint.contains("clog")
+                || hint.contains("n-log") || hint.contains("nlog")
+                || hint.contains("d-log") || hint.contains("dlog")
+                || hint.contains("log3g10") || hint.contains("davinci intermediate")
+                || hint.contains("davinciintermediate") || hint.contains("acescct")
+                || hint.contains("_log") || hint.contains(" log")) return "LOG";
+        return "";
+    }
+
+    private static void appendMeta(StringBuilder out, String value) {
+        if (value == null) return;
+        String text = value.trim();
+        if (text.isEmpty()) return;
+        if (out.length() > 0) out.append(" \u00B7 ");
+        out.append(text);
     }
 
     void setItem(String name, String details, String tag, String duration, String description,
                  Runnable onInfo) {
-        title.setText(name);
-        meta.setText(details);
-        badge.setText(tag);
-        badge.setVisibility(TextUtils.isEmpty(tag) ? GONE : VISIBLE);
-        thumb.setItem(duration);
+        String titleText = name == null ? "" : name;
+        title.setText(titleText);
+
+        // The activity passes "duration · size" and "format · date". The pill carries the
+        // duration, the text column leads with date + size and the chip keeps the short
+        // format/log tag so it cannot be squeezed out of a narrow column.
+        ArrayList<String> detailParts = parts(details);
+        String durationText = detailParts.isEmpty() ? "" : detailParts.get(0);
+        String sizeText = detailParts.size() > 1 ? detailParts.get(1) : "";
+
+        ArrayList<String> tagParts = parts(tag);
+        int dateIndex = -1;
+        for (int i = tagParts.size() - 1; i >= 0; i--) {
+            if (looksLikeDate(tagParts.get(i))) {
+                dateIndex = i;
+                break;
+            }
+        }
+        // The caller's contract is "format · date"; if the date is not recognisable (no letters,
+        // e.g. an ISO date) fall back to the last segment.
+        if (dateIndex < 0 && tagParts.size() > 1) dateIndex = tagParts.size() - 1;
+
+        String dateText = dateIndex >= 0 ? tagParts.get(dateIndex) : "";
+        StringBuilder formatHint = new StringBuilder();
+        for (int i = 0; i < tagParts.size(); i++) {
+            if (i == dateIndex) continue;
+            if (formatHint.length() > 0) formatHint.append(' ');
+            formatHint.append(tagParts.get(i));
+        }
+
+        StringBuilder metaText = new StringBuilder();
+        appendMeta(metaText, dateText);
+        appendMeta(metaText, sizeText);
+        if (metaText.length() == 0) appendMeta(metaText, durationText);
+        String metaString = metaText.toString();
+        meta.setText(metaString);
+        meta.setVisibility(metaString.isEmpty() ? GONE : VISIBLE);
+
+        String formatText = formatHint.toString();
+        badge.setText(formatText);
+        badge.setVisibility(formatText.isEmpty() ? GONE : VISIBLE);
+
+        String pillDuration = duration == null ? "" : duration.trim();
+        if (pillDuration.isEmpty()) pillDuration = durationText;
+        thumb.setItem(pillDuration);
+        thumb.setBadge(logBadge(titleText, formatText));
+
         setContentDescription(description);
+        info.setContentDescription(titleText.isEmpty()
+                ? "Recording information" : "Information for " + titleText);
         info.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            onInfo.run();
+            if (onInfo != null) onInfo.run();
         });
     }
 
@@ -1443,7 +1621,7 @@ class GalleryMonthRail extends View {
     GalleryMonthRail(Context c) {
         super(c);
         label.setTypeface(GalleryStyle.SEMIBOLD);
-        label.setTextSize(GalleryStyle.sp(c, 9f));
+        label.setTextSize(GalleryStyle.sp(c, 8.5f));
         label.setTextAlign(Paint.Align.CENTER);
         setContentDescription("Month scroll bar");
         setWillNotDraw(false);
@@ -1520,39 +1698,33 @@ class GalleryMonthRail extends View {
         float trackX = w - GalleryStyle.dp(c, 6);
         float top = trackTop();
         float bottom = trackBottom();
-        float textRight = trackX - GalleryStyle.dp(c, 8);
+        float textRight = trackX - GalleryStyle.dp(c, 9);
 
-        // Soft scrim so the rail stays readable over the rows scrolling underneath it.
-        paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0x59000000);
-        float scrim = GalleryStyle.dp(c, 2);
-        canvas.drawRoundRect(w - GalleryStyle.dp(c, 44), scrim, w, getHeight() - scrim,
-                GalleryStyle.dp(c, 16), GalleryStyle.dp(c, 16), paint);
-
-        // Base track: a hairline that runs the whole month range.
+        // Minimal rail: a faint continuous track, short ticks and one yellow pill for the active
+        // month. There is no scrim, so the rail adds no block of colour over the list.
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeCap(Paint.Cap.ROUND);
-        paint.setStrokeWidth(GalleryStyle.dp(c, 1.1f));
-        paint.setColor(0x30FFFFFF);
+        paint.setStrokeWidth(GalleryStyle.dp(c, 1f));
+        paint.setColor(0x1FFFFFFF);
         canvas.drawLine(trackX, top, trackX, bottom, paint);
 
         int current = touching >= 0 && touching < n ? touching : active;
         float spacing = n > 1 ? (bottom - top) / (n - 1f) : Float.MAX_VALUE;
-        boolean showLabels = spacing >= GalleryStyle.sp(c, 19f);
-        float pillHeight = GalleryStyle.dp(c, 18);
+        boolean showLabels = spacing >= GalleryStyle.dp(c, 42f);
+        float pillHeight = GalleryStyle.dp(c, 17);
 
         for (int i = 0; i < n; i++) {
             float y = yFor(i);
             boolean lit = i == current;
 
-            // Tick marks grow and turn signal-yellow for the month under the finger.
+            // Ticks stay short; only the month under the finger gets the full accent length.
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeWidth(GalleryStyle.dp(c, lit ? 1.6f : 1f));
-            paint.setColor(lit ? GalleryStyle.YELLOW : 0x59FFFFFF);
-            canvas.drawLine(trackX - GalleryStyle.dp(c, lit ? 7f : 3.5f), y, trackX, y, paint);
+            paint.setColor(lit ? GalleryStyle.YELLOW : 0x40FFFFFF);
+            canvas.drawLine(trackX - GalleryStyle.dp(c, lit ? 7f : 3f), y, trackX, y, paint);
 
-            if (!showLabels && !lit) continue;
+            if (!lit && !showLabels) continue;
             String text = i < shortNames.size() ? shortNames.get(i) : "";
             if (text.isEmpty()) continue;
 
@@ -1571,18 +1743,11 @@ class GalleryMonthRail extends View {
                 canvas.drawText(text, pill.centerX(),
                         pill.centerY() - (label.ascent() + label.descent()) / 2f, label);
             } else {
-                label.setColor(0xB3FFFFFF);
+                label.setColor(0x73FFFFFF);
                 label.setTextAlign(Paint.Align.RIGHT);
                 canvas.drawText(text, textRight,
                         y - (label.ascent() + label.descent()) / 2f, label);
             }
-        }
-
-        // Knob on the track, aligned with the active month's tick.
-        if (current >= 0 && current < n) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(GalleryStyle.YELLOW);
-            canvas.drawCircle(trackX, yFor(current), GalleryStyle.dp(c, 2.2f), paint);
         }
     }
 

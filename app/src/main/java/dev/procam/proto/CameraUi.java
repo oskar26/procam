@@ -17,15 +17,20 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 
+import java.text.DateFormat;
+import java.util.Date;
 import java.util.Locale;
 
 /**
- * The viewfinder, laid out like a pro camera app in landscape: a black control bar on each
- * side and the picture fitted between them (never under a control). Left bar: labelled
- * toggles. Right bar: settings, shutter, look, gallery. Over the top of the picture, a readout
- * bar (format, shutter, ISO, white balance, exposure bias, timer, recording time left,
- * battery); inside it, focus / exposure, AE/AF lock, grid, histogram and audio meter. Motion
- * uses springs ({@link Spring}); the layout follows the camera cut-out.
+ * The viewfinder. In landscape it keeps a narrow control rail on each side and fits the
+ * picture between them; in portrait the side rails become one compact control row plus a row
+ * of toggles above the readout bar. The top-left cluster carries record time, format and look;
+ * the top-right pill always carries the wall clock and battery. Below the picture, shutter,
+ * ISO, white balance, exposure bias and remaining time stay visible while the chrome is awake.
+ * Focus / exposure, AE/AF lock, grid, histogram, level and the zoom slider are drawn over the
+ * picture. The chrome fades after inactivity and a tap wakes it; the record button, elapsed
+ * time and clock / battery chip remain in the minimal state. Motion uses springs
+ * ({@link Spring}); the layout follows the camera cut-out.
  */
 final class CameraUi extends View implements Choreographer.FrameCallback {
     interface Callbacks {
@@ -56,6 +61,10 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
         void onExposureBias(float ev);
 
+        /** Optional: the in-UI minimal-mode toggle was used, so the choice can be persisted. */
+        default void onMinimalMode(boolean on) {
+        }
+
         /** A lens (camera id) was chosen from the lens picker. */
         void onLens(String id);
 
@@ -77,6 +86,20 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private final RectF rf = new RectF();
     private final Matrix thumbMatrix = new Matrix();
     private final Path path = new Path();
+
+    // chrome (all side / bottom controls) auto-hides; the clock and battery stay
+    private static final long AUTO_HIDE_MS = 4000;
+    private final Spring chrome = new Spring(0.34, 1, 1);
+    private final DateFormat clockFormat;
+    private String clockText = "";
+    private boolean minimalMode, pressedFromHidden;
+    private final RectF statusBounds = new RectF();
+    private final RectF statusToggleBounds = new RectF();
+    // top-left cluster: format, frame rate, look; the record chip is persistent
+    private final RectF recBounds = new RectF();
+    private final RectF resBounds = new RectF();
+    private final RectF fpsBounds = new RectF();
+    private final RectF lookBounds = new RectF();
 
     // state
     private boolean recording, live, locked, stab = true, nr = true, tone = true, grid, histOn = true, audioOn = true;
@@ -140,8 +163,34 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         focusTap(downX, downY, true);
     };
 
+    /** Fades the chrome out when nothing has happened for a while. Fingers / lens menu pause it. */
+    private final Runnable autoHide = new Runnable() {
+        @Override
+        public void run() {
+            if (pressed != -1 || zoomDragging || pinching || dragBias || cover.target > 0.5) {
+                postDelayed(this, 1200);
+                return;
+            }
+            if (lensMenu) setLensMenu(false);
+            chrome.to(0);
+            kick();
+        }
+    };
+
+    /** Wall clock in the persistent status overlay; wakes at the next minute boundary. */
+    private final Runnable clockTick = new Runnable() {
+        @Override
+        public void run() {
+            updateClock();
+            invalidate();
+            long now = System.currentTimeMillis();
+            postDelayed(this, 60000 - now % 60000 + 100);
+        }
+    };
+
     private static final int T_LIVE = 0, T_LOCK = 1, T_STAB = 2, T_NR = 3, T_TONE = 4,
             B_SHUTTER = 5, B_GALLERY = 6, B_SETTINGS = 7, B_LOOK = 8, B_RES = 9, B_FPS = 10, B_LENS = 11,
+            B_MINIMAL = 12,
             ZOOM_CHIP = 300, ZOOM_SLIDER = 400, MENU_ROW = 200, PICTURE = 100;
     private static final String[] TILE_LABELS = {"LIVE", "AE/AF", "STAB", "NR", "TONE"};
 
@@ -149,6 +198,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         super(c);
         this.cb = cb;
         dp = c.getResources().getDisplayMetrics().density;
+        clockFormat = android.text.format.DateFormat.getTimeFormat(c);
+        updateClock();
         for (int i = 0; i < press.length; i++) press[i] = new Spring(0.28, 0.55, 1);
         for (int i = 0; i < glow.length; i++) glow[i] = new Spring(0.3, 1, 0);
         value.setTypeface(Typeface.create(Typeface.DEFAULT, 600, false));
@@ -159,6 +210,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         label.setTextAlign(Paint.Align.CENTER);
         label.setLetterSpacing(0.06f);
         label.setColor(GREY);
+        chrome.snap(1);
         setOnApplyWindowInsetsListener((v, ins) -> {
             android.graphics.Insets s = ins.getInsets(android.view.WindowInsets.Type.displayCutout()
                     | android.view.WindowInsets.Type.navigationBars());
@@ -173,6 +225,30 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         syncGlow(true);
     }
 
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        updateClock();
+        removeCallbacks(clockTick);
+        postDelayed(clockTick, 60000 - System.currentTimeMillis() % 60000 + 100);
+        if (minimalMode) {
+            removeCallbacks(autoHide);
+            chrome.snap(0);
+            kick();
+        } else {
+            showControls();
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        removeCallbacks(autoHide);
+        removeCallbacks(clockTick);
+        removeCallbacks(hideHud);
+        removeCallbacks(longPress);
+        super.onDetachedFromWindow();
+    }
+
     // ------------------------------------------------------------------ state from the app
 
     void setRecording(boolean r) {
@@ -180,7 +256,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         if (r) recStart = SystemClock.elapsedRealtime();
         shutterMorph.to(r ? 1 : 0);
         timerRed.to(r ? 1 : 0);
-        kick();
+        showControls();
     }
 
     void setLive(boolean on) { live = on; syncGlow(false); }
@@ -276,18 +352,49 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         hudAlpha.to(1);
         removeCallbacks(hideHud);
         postDelayed(hideHud, 1400);
-        kick();
+        showControls();
     }
 
     /** Loading cover over the picture while the camera (re)starts; null lifts it. */
     void setSwitching(String label) {
         if (label != null) switchLabel = label;
         cover.to(label != null ? 1 : 0);
-        kick();
+        if (label == null) {
+            if (minimalMode) {
+                removeCallbacks(autoHide);
+                chrome.to(0);
+                kick();
+            } else {
+                showControls();
+            }
+        } else {
+            kick();
+        }
     }
 
     boolean isSwitching() {
         return cover.target > 0.5;
+    }
+
+    /**
+     * Minimal mode: when the chrome is idle only the record button, the lens / zoom
+     * indicator, the clock and the battery remain. Revive the full chrome with a tap.
+     * Wire this to a persisted setting from the app if the choice should survive a restart.
+     */
+    void setMinimalMode(boolean on) {
+        if (minimalMode == on) return;
+        minimalMode = on;
+        if (on) {
+            removeCallbacks(autoHide);
+            chrome.to(0);
+        } else {
+            showControls();
+        }
+        kick();
+    }
+
+    boolean isMinimalMode() {
+        return minimalMode;
     }
 
     /** Horizon tilt on screen (degrees, NaN = unknown); shown with the grid like a phone level. */
@@ -311,36 +418,91 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         kick();
     }
 
+    /** Shows the chrome and restarts the inactivity timer. */
+    private void showControls() {
+        chrome.to(1);
+        removeCallbacks(autoHide);
+        postDelayed(autoHide, AUTO_HIDE_MS);
+        kick();
+    }
+
+    private boolean chromeHidden() {
+        return chrome.f() < 0.25f;
+    }
+
+    private void updateClock() {
+        clockText = clockFormat.format(new Date());
+    }
+
     // ------------------------------------------------------------------ layout
 
-    private float leftBar() { return insetL + 84 * dp; }
-    private float rightBar() { return insetR + 112 * dp; }
+    private static final float PORTRAIT_PANEL_DP = 184;
+
+    private boolean portrait() { return getHeight() > getWidth(); }
+
+    private float leftBar() { return insetL + (portrait() ? 0 : 84 * dp); }
+    private float rightBar() { return insetR + (portrait() ? 0 : 112 * dp); }
     private float leftX() { return insetL + 42 * dp; }
     private float rightX() { return getWidth() - insetR - 56 * dp; }
     private float midY() { return getHeight() / 2f; }
-    private float settingsY() { return insetT + 46 * dp; }
-    private float lookY() { return midY() + 74 * dp; }
-    private float galleryY() { return getHeight() - insetB - 46 * dp; }
+    private float settingsY() { return portrait() ? portraitMainY() : insetT + 46 * dp; }
+    private float lookY() { return portrait() ? portraitMainY() : midY() + 74 * dp; }
+    private float galleryY() { return portrait() ? portraitMainY() : getHeight() - insetB - 46 * dp; }
     /** Lens button: between the settings button and the shutter. */
-    private float lensY() { return (settingsY() + 22 * dp + midY() - 40 * dp) / 2; }
+    private float lensY() { return portrait() ? portraitMainY() : (settingsY() + 26 * dp + midY() - 44 * dp) / 2; }
 
-    /** Lens picker rows, to the left of the right bar, centred on the lens button. */
+    /** Portrait: one compact row of controls above the readout bar. */
+    private float portraitMainY() { return getHeight() - insetB - 80 * dp; }
+    private float portraitToggleY() { return getHeight() - insetB - 160 * dp; }
+    private float portraitToggleSpacing() {
+        float room = getWidth() - insetL - insetR - 42 * dp;
+        return Math.max(38 * dp, Math.min(52 * dp, room / 4f));
+    }
+
+    private float shutterX() { return portrait() ? getWidth() / 2f : rightX(); }
+    private float shutterY() { return portrait() ? portraitMainY() : midY(); }
+    /** A larger, thumb-friendly record button in both orientations. */
+    private float shutterRing() { return 40 * dp; }
+    private float galleryX() { return portrait() ? insetL + 30 * dp : rightX(); }
+    private float settingsX() { return portrait() ? getWidth() - insetR - 30 * dp : rightX(); }
+    private float lookX() { return portrait() ? insetL + 88 * dp : rightX(); }
+    private float lensButtonX() { return portrait() ? getWidth() - insetR - 86 * dp : rightX(); }
+    private float tileHalf() { return (portrait() ? 21 : 27) * dp; }
+    private float tileIcon() { return (portrait() ? 19 : 23) * dp; }
+
+    /** Lens picker rows: beside the right bar in landscape, above the main row in portrait. */
     private RectF menuRow(int k) {
-        float rowH = 44 * dp, w = 176 * dp, right = getWidth() - rightBar() - 10 * dp;
+        float rowH = 44 * dp;
+        if (portrait()) {
+            float w = Math.min(232 * dp, getWidth() - insetL - insetR - 24 * dp);
+            float right = getWidth() - insetR - 12 * dp;
+            float bottom = portraitMainY() - 44 * dp;
+            float top = Math.max(insetT + 12 * dp, bottom - rowH * lenses.size());
+            return new RectF(right - w, top + rowH * k, right, top + rowH * (k + 1));
+        }
+        float w = 176 * dp, right = getWidth() - rightBar() - 10 * dp;
         float top = lensY() - 22 * dp;
         top = Math.min(top, getHeight() - insetB - 12 * dp - rowH * lenses.size());
         return new RectF(right - w, top + rowH * k, right, top + rowH * (k + 1));
     }
 
-    /** Toggle tiles, evenly over the left bar's height. */
+    /** Toggle tiles: a column on the left in landscape, one horizontal row in portrait. */
     private float tileY(int i) {
+        if (portrait()) return portraitToggleY();
         float top = insetT + 34 * dp, bottom = getHeight() - insetB - 34 * dp;
         float gap = Math.min(66 * dp, (bottom - top) / 4f);
         return midY() + (i - 2) * gap;
     }
 
+    private float tileX(int i) {
+        if (!portrait()) return leftX();
+        return getWidth() / 2f + (i - 2) * portraitToggleSpacing();
+    }
+
     /** Status bar along the bottom, below the picture. */
-    private float bottomBar() { return insetB + 42 * dp; }
+    private float bottomBar() {
+        return insetB + (portrait() ? PORTRAIT_PANEL_DP * dp : 42 * dp);
+    }
 
     private void reportPadding() {
         cb.onPadding(Math.round(leftBar()), Math.round(rightBar()), Math.round(bottomBar()));
@@ -350,6 +512,13 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         super.onSizeChanged(w, h, ow, oh);
         reportPadding();
+        if (minimalMode) {
+            removeCallbacks(autoHide);
+            chrome.to(0);
+            kick();
+        } else {
+            showControls();
+        }
     }
 
     /** The picture rectangle: exactly the engine's preview viewport. */
@@ -374,20 +543,294 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         c.drawRect(pic.left, 0, pic.right, pic.top, p);
         c.drawRect(pic.left, pic.bottom, pic.right, getHeight(), p);
 
-        if (grid) {
-            drawGrid(c, pic);
-            drawLevel(c, pic);
+        float ca = Math.max(0, Math.min(1, chrome.f()));
+        if (grid && ca > 0.003f) {
+            if (ca > 0.997f) {
+                drawGrid(c, pic);
+                drawLevel(c, pic);
+            } else {
+                int layer = c.saveLayerAlpha(0, 0, getWidth(), getHeight(), (int) (255 * ca));
+                drawGrid(c, pic);
+                drawLevel(c, pic);
+                c.restoreToCount(layer);
+            }
         }
         drawCover(c, pic);
         roundCorners(c, pic);
         drawFocus(c, pic);
-        drawReadoutBar(c, pic);
+        if (ca > 0.003f) {
+            if (ca > 0.997f) {
+                drawChrome(c, pic);
+            } else {
+                int layer = c.saveLayerAlpha(0, 0, getWidth(), getHeight(), (int) (255 * ca));
+                drawChrome(c, pic);
+                c.restoreToCount(layer);
+            }
+        }
+        drawMinimal(c, pic);
+        drawRecordingChip(c);
+        drawStatus(c);
+        if (recording) postInvalidateDelayed(250);
+    }
+
+    /** Everything that auto-hides: readouts, toggles, side / bottom controls, overlays. */
+    private void drawChrome(Canvas c, RectF pic) {
         if (histOn && readout != null) drawHistogram(c, pic);
+        drawReadoutBar(c, pic);
         drawTiles(c);
         drawRight(c);
         drawZoomSlider(c, pic);
         drawLensMenu(c);
-        if (recording) postInvalidateDelayed(250);
+        drawStatusCluster(c);
+        drawHud(c);
+    }
+
+    /** Persistent top-corner clock + battery, and the small minimal-mode toggle when awake. */
+    private void drawStatus(Canvas c) {
+        RectF r = statusRect();
+        statusBounds.set(r);
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0x66000000);
+        c.drawRoundRect(r, r.height() / 2, r.height() / 2, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1, 0.6f * dp));
+        p.setColor(0x26FFFFFF);
+        c.drawRoundRect(r, r.height() / 2, r.height() / 2, p);
+
+        float cy = r.centerY(), x = r.left + 9 * dp;
+        value.setTextSize(11.5f * dp);
+        value.setTextAlign(Paint.Align.LEFT);
+        value.setColor(WHITE);
+        c.drawText(clockText, x, cy + 4 * dp, value);
+        x += value.measureText(clockText) + 9 * dp;
+
+        boolean low = battery >= 0 && battery <= 15 && !charging;
+        if (charging) {
+            Icons.stroke(p, 9 * dp, 0xFF30D158);
+            drawBolt(c, p, x + 3 * dp, cy, 9 * dp);
+            x += 8 * dp;
+        }
+        Icons.stroke(p, 15 * dp, charging ? 0xFF30D158 : low ? 0xFFFF6961 : 0xB3FFFFFF);
+        Icons.battery(c, p, x + 8 * dp, cy, 15 * dp, Math.max(0, battery) / 100f, low);
+        x += 18 * dp;
+        String pct = battery < 0 ? "—" : battery + "%";
+        value.setTextSize(11.5f * dp);
+        value.setColor(low ? 0xFFFF6961 : charging ? 0xFF6EE7A0 : WHITE);
+        c.drawText(pct, x, cy + 4 * dp, value);
+        value.setTextAlign(Paint.Align.CENTER);
+        value.setColor(WHITE);
+
+        // compact minimal-mode toggle, only while the chrome is awake and when it fits
+        float t = 26 * dp;
+        statusToggleBounds.set(r.left - 6 * dp - t, r.top, r.left - 6 * dp, r.bottom);
+        float ta = Math.max(0, Math.min(1, (chrome.f() - 0.15f) / 0.35f));
+        if (ta <= 0.01f || !statusToggleVisible()) return;
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(minimalMode ? YELLOW : 0x66000000);
+        p.setAlpha((int) (255 * ta));
+        c.drawRoundRect(statusToggleBounds, t / 2, t / 2, p);
+        p.setAlpha(255);
+        Icons.stroke(p, 14 * dp, minimalMode ? 0xFF000000 : WHITE);
+        drawMinimalIcon(c, p, statusToggleBounds.centerX(), statusToggleBounds.centerY(), 14 * dp);
+        p.setAlpha(255);
+    }
+
+    /**
+     * While the chrome is idle only the record button remains here; the elapsed time and the
+     * clock / battery chip are drawn separately so they survive the fade too.
+     */
+    private void drawMinimal(Canvas c, RectF pic) {
+        float a = 1 - Math.min(1, chrome.f());
+        if (a < 0.01f) return;
+        int layer = c.saveLayerAlpha(0, 0, getWidth(), getHeight(), (int) (255 * a));
+
+        // record / stop button, at the same place as the full chrome so it never jumps
+        float x = shutterX(), y = shutterY(), ring = shutterRing();
+        float ps = shutterPress.f();
+        c.save();
+        c.scale(ps, ps, x, y);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(3.5f * dp);
+        p.setColor(WHITE);
+        c.drawCircle(x, y, ring, p);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(RED);
+        float m = shutterMorph.f(), inner = ring - 6 * dp;
+        float half = lerp(inner, (portrait() ? 11 : 14) * dp, m);
+        float radius = lerp(inner, (portrait() ? 4 : 5) * dp, m);
+        rf.set(x - half, y - half, x + half, y + half);
+        c.drawRoundRect(rf, radius, radius, p);
+        c.restore();
+        c.restoreToCount(layer);
+    }
+
+    private float statusTop() {
+        return portrait() ? insetT + 10 * dp
+                : Math.max(insetT + 10 * dp, picture().top + 10 * dp);
+    }
+
+    private float statusLeftEdge() {
+        return portrait() ? insetL + 12 * dp : picture().left + 12 * dp;
+    }
+
+    private RectF statusRect() {
+        value.setTextSize(11.5f * dp);
+        String pct = battery < 0 ? "—" : battery + "%";
+        float w = 18 * dp + value.measureText(clockText) + 9 * dp
+                + (charging ? 8 * dp : 0) + 18 * dp + value.measureText(pct);
+        float right = portrait() ? getWidth() - insetR - 12 * dp : picture().right - 12 * dp;
+        float top = statusTop();
+        right = Math.min(right, getWidth() - insetR - 8 * dp);
+        float left = Math.max(insetL + 32 * dp, right - w);
+        return new RectF(left, top, left + w, top + 26 * dp);
+    }
+
+    /**
+     * Top-left status cluster: record time, format, frame rate and look. Laid out from one
+     * source so drawing and hit-testing cannot drift apart; the look chip drops to a second
+     * row on narrow screens instead of colliding with the clock.
+     */
+    private void layoutStatusChips() {
+        float x = statusLeftEdge(), y = statusTop(), h = 26 * dp;
+        if (recording) {
+            recBounds.set(x, y, x + 80 * dp, y + h);
+            x += 83 * dp;
+        } else {
+            recBounds.setEmpty();
+        }
+        resBounds.set(x, y, x + 46 * dp, y + h);
+        x += 49 * dp;
+        fpsBounds.set(x, y, x + 32 * dp, y + h);
+        x += 35 * dp;
+        lookBounds.set(x, y, x + 56 * dp, y + h);
+        if (lookBounds.right > statusRect().left - 4 * dp) {
+            lookBounds.offsetTo(statusLeftEdge(), y + 32 * dp);
+        }
+    }
+
+    private float statusClusterRight() {
+        return Math.max(resBounds.right, Math.max(fpsBounds.right, lookBounds.right));
+    }
+
+    private boolean statusToggleVisible() {
+        layoutStatusChips();
+        return getWidth() >= 350 * dp && statusToggleBounds.left > statusClusterRight() + 3 * dp;
+    }
+
+    /** Elapsed recording time: part of the status cluster, but never hidden. */
+    private void drawRecordingChip(Canvas c) {
+        if (!recording) return;
+        layoutStatusChips();
+        RectF r = recBounds;
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0x8C000000);
+        c.drawRoundRect(r, 8 * dp, 8 * dp, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1f * dp);
+        p.setColor(0x33FFFFFF);
+        c.drawRoundRect(r, 8 * dp, 8 * dp, p);
+
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xFFFF3B30);
+        if ((SystemClock.elapsedRealtime() / 500) % 2 != 0) p.setAlpha(110);
+        c.drawCircle(r.left + 12 * dp, r.centerY(), 4 * dp, p);
+        p.setAlpha(255);
+
+        long secs = (SystemClock.elapsedRealtime() - recStart) / 1000;
+        String t = String.format(Locale.US, "%02d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60);
+        value.setTextSize(11.5f * dp);
+        value.setTextAlign(Paint.Align.LEFT);
+        value.setColor(WHITE);
+        c.drawText(t, r.left + 22 * dp, r.centerY() + 4 * dp, value);
+        value.setTextAlign(Paint.Align.CENTER);
+    }
+
+    /** Top-left format / look cluster; it fades out with the rest of the chrome. */
+    private void drawStatusCluster(Canvas c) {
+        layoutStatusChips();
+        statusChip(c, resBounds, B_RES, res, false, 11.5f);
+        statusChip(c, fpsBounds, B_FPS, String.valueOf(fps), false, 11.5f);
+        boolean log = !look.equals("Rec.709");
+        String lt = log ? look.toUpperCase(Locale.US) : "709";
+        statusChip(c, lookBounds, B_LOOK, lt, log, 10f);
+    }
+
+    private void statusChip(Canvas c, RectF r, int id, String text, boolean accent, float sizeDp) {
+        if (r.isEmpty()) return;
+        float s = press[id].f();
+        c.save();
+        c.scale(s, s, r.centerX(), r.centerY());
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(accent ? YELLOW : 0x8C000000);
+        c.drawRoundRect(r, 8 * dp, 8 * dp, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1f * dp);
+        p.setColor(0x33FFFFFF);
+        c.drawRoundRect(r, 8 * dp, 8 * dp, p);
+        value.setTextAlign(Paint.Align.CENTER);
+        value.setTextSize(sizeDp * dp);
+        value.setColor(accent ? 0xFF000000 : WHITE);
+        float tw = value.measureText(text);
+        if (tw > r.width() - 8 * dp) value.setTextSize(sizeDp * dp * (r.width() - 8 * dp) / tw);
+        c.drawText(text, r.centerX(), r.centerY() + 4 * dp, value);
+        value.setColor(WHITE);
+        c.restore();
+    }
+
+    private void drawHud(Canvas c) {
+        float a = Math.max(0, Math.min(1, hudAlpha.f()));
+        if (a < 0.01f || hudText == null) return;
+        value.setTextSize(13.5f * dp);
+        float tw = Math.min(getWidth() - insetL - insetR - 24 * dp, value.measureText(hudText) + 26 * dp);
+        float cx = (insetL + getWidth() - insetR) / 2f;
+        float cy = getHeight() - bottomBar() - 22 * dp;
+        RectF pill = new RectF(cx - tw / 2, cy - 15 * dp, cx + tw / 2, cy + 15 * dp);
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xB3000000);
+        p.setAlpha((int) (255 * a));
+        c.drawRoundRect(pill, 15 * dp, 15 * dp, p);
+        p.setAlpha(255);
+        value.setTextAlign(Paint.Align.CENTER);
+        value.setColor(WHITE);
+        value.setAlpha((int) (255 * a));
+        c.drawText(hudText, pill.centerX(), pill.centerY() + 5 * dp, value);
+        value.setAlpha(255);
+    }
+
+    /** Four corner brackets: the "reduce to the picture" affordance. */
+    private void drawMinimalIcon(Canvas c, Paint p, float x, float y, float s) {
+        float h = s * 0.34f, arm = s * 0.2f;
+        Paint.Style st = p.getStyle();
+        p.setStyle(Paint.Style.STROKE);
+        c.drawLine(x - h, y - h, x - h + arm, y - h, p);
+        c.drawLine(x - h, y - h, x - h, y - h + arm, p);
+        c.drawLine(x + h, y - h, x + h - arm, y - h, p);
+        c.drawLine(x + h, y - h, x + h, y - h + arm, p);
+        c.drawLine(x - h, y + h, x - h + arm, y + h, p);
+        c.drawLine(x - h, y + h, x - h, y + h - arm, p);
+        c.drawLine(x + h, y + h, x + h - arm, y + h, p);
+        c.drawLine(x + h, y + h, x + h, y + h - arm, p);
+        p.setStyle(st);
+    }
+
+    /** A small charging bolt (SF Symbols bolt.fill). */
+    private void drawBolt(Canvas c, Paint p, float x, float y, float s) {
+        path.reset();
+        path.moveTo(x + s * 0.08f, y - s * 0.46f);
+        path.lineTo(x - s * 0.30f, y + s * 0.04f);
+        path.lineTo(x - s * 0.02f, y + s * 0.04f);
+        path.lineTo(x - s * 0.12f, y + s * 0.46f);
+        path.lineTo(x + s * 0.30f, y - s * 0.08f);
+        path.lineTo(x + s * 0.02f, y - s * 0.08f);
+        path.close();
+        Paint.Style st = p.getStyle();
+        p.setStyle(Paint.Style.FILL);
+        c.drawPath(path, p);
+        p.setStyle(st);
     }
 
     /** Rounded picture corners (masked with the bar colour). */
@@ -471,10 +914,10 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     }
 
     private void drawTiles(Canvas c) {
-        float x = leftX(), s = 23 * dp;
+        float s = tileIcon(), half = tileHalf();
         boolean[] on = {live, locked, stab, nr, tone};
         for (int i = 0; i < 5; i++) {
-            float y = tileY(i), sc = press[i].f(), g = glow[i].f();
+            float x = tileX(i), y = tileY(i), sc = press[i].f(), g = glow[i].f();
             boolean disabled = i == T_STAB && recording;
             int tile = SettingsSheet.blend(TILE, TILE_ON, g);
             c.save();
@@ -482,98 +925,104 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             p.setShader(null);
             p.setStyle(Paint.Style.FILL);
             p.setColor(tile);
-            rf.set(x - 27 * dp, y - 27 * dp, x + 27 * dp, y + 27 * dp);
-            c.drawRoundRect(rf, 14 * dp, 14 * dp, p);
+            rf.set(x - half, y - half, x + half, y + half);
+            c.drawRoundRect(rf, half * 0.52f, half * 0.52f, p);
             int col = disabled ? 0x66FFFFFF : SettingsSheet.blend(WHITE, YELLOW, g);
             Icons.stroke(p, s, col);
-            float iy = y - 6 * dp;
             switch (i) {
-                case T_LIVE: Icons.eye(c, p, x, iy, s, on[i], tile); break;
-                case T_LOCK: Icons.lock(c, p, x, iy, s, on[i], tile); break;
-                case T_STAB: Icons.gyroscope(c, p, x, iy, s, on[i]); break;
-                case T_NR: Icons.sparkles(c, p, x, iy, s, on[i]); break;
-                default: Icons.tone(c, p, x, iy, s, on[i]); break;
+                case T_LIVE: Icons.eye(c, p, x, y, s, on[i], tile); break;
+                case T_LOCK: Icons.lock(c, p, x, y, s, on[i], tile); break;
+                case T_STAB: Icons.gyroscope(c, p, x, y, s, on[i]); break;
+                case T_NR: Icons.sparkles(c, p, x, y, s, on[i]); break;
+                default: Icons.tone(c, p, x, y, s, on[i]); break;
             }
-            label.setTextSize(9.5f * dp);
-            label.setColor(disabled ? 0x66FFFFFF : SettingsSheet.blend(GREY, YELLOW, g));
-            c.drawText(TILE_LABELS[i], x, y + 17 * dp, label);
             c.restore();
         }
-        label.setColor(GREY);
     }
 
     private void drawRight(Canvas c) {
-        float x = rightX(), y = midY();
+        boolean por = portrait();
         // settings
-        float sy = settingsY(), sc = press[B_SETTINGS].f();
+        float sx = settingsX(), sy = settingsY(), sc = press[B_SETTINGS].f();
+        float settingsR = (por ? 20 : 22) * dp, gearS = (por ? 22 : 25) * dp;
         c.save();
-        c.scale(sc, sc, x, sy);
+        c.scale(sc, sc, sx, sy);
         p.setShader(null);
         p.setStyle(Paint.Style.FILL);
         p.setColor(TILE);
-        c.drawCircle(x, sy, 22 * dp, p);
-        Icons.stroke(p, 25 * dp, recording ? 0x66FFFFFF : WHITE);
-        Icons.gear(c, p, x, sy, 25 * dp);
+        c.drawCircle(sx, sy, settingsR, p);
+        Icons.stroke(p, gearS, recording ? 0x66FFFFFF : WHITE);
+        Icons.gear(c, p, sx, sy, gearS);
         c.restore();
 
-        // lens button (only when there is more than one lens)
+        // right-side lens / focal label (tap opens the lens picker when there is a choice)
         DeviceSetup.Lens cl = currentLens();
-        if (lenses.size() > 1 && cl != null) {
-            float ly2 = lensY(), ls2 = press[B_LENS].f();
-            c.save();
-            c.scale(ls2, ls2, x, ly2);
-            String lt2 = cl.front ? "FRONT" : cl.label();
-            value.setTextSize(12.5f * dp);
-            float w2 = Math.max(60 * dp, value.measureText(lt2) + 26 * dp);
-            rf.set(x - w2 / 2, ly2 - 15 * dp, x + w2 / 2, ly2 + 15 * dp);
-            p.setShader(null);
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(lensMenu ? TILE_ON : TILE);
-            c.drawRoundRect(rf, 15 * dp, 15 * dp, p);
-            value.setColor(lensMenu ? YELLOW : WHITE);
-            value.setAlpha(recording ? 120 : 255);
-            c.drawText(lt2, x, ly2 + 4.5f * dp, value);
-            value.setColor(WHITE);
-            value.setAlpha(255);
-            c.restore();
-        }
+        float lx = lensButtonX(), ly2 = lensY(), ls2 = press[B_LENS].f();
+        float lw2 = (por ? 64 : 96) * dp, lh2 = 19 * dp;
+        c.save();
+        c.scale(ls2, ls2, lx, ly2);
+        rf.set(lx - lw2 / 2, ly2 - lh2, lx + lw2 / 2, ly2 + lh2);
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(lensMenu ? TILE_ON : TILE);
+        c.drawRoundRect(rf, 10 * dp, 10 * dp, p);
+        String name = cl == null ? "LENS"
+                : cl.front ? "FRONT"
+                : cl.name == null || cl.name.isEmpty() ? "LENS" : cl.name.toUpperCase(Locale.US);
+        String focal = (cl == null ? "—" : cl.label()) + "  " + formatZoom(zoom);
+        label.setTextSize(8f * dp);
+        label.setColor(recording ? 0x66FFFFFF : GREY);
+        c.drawText(name, lx, ly2 - 4 * dp, label);
+        value.setTextSize((por ? 10.5f : 11.5f) * dp);
+        value.setColor(lensMenu ? YELLOW : WHITE);
+        value.setAlpha(recording ? 150 : 255);
+        c.drawText(focal, lx, ly2 + 8 * dp, value);
+        value.setColor(WHITE);
+        value.setAlpha(255);
+        label.setColor(GREY);
+        c.restore();
 
         // shutter: white ring, red disc that morphs to a rounded square while recording
-        float ps = shutterPress.f();
+        float x = shutterX(), y = shutterY(), ps = shutterPress.f(), ring = shutterRing();
         c.save();
         c.scale(ps, ps, x, y);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(3.5f * dp);
         p.setColor(WHITE);
-        c.drawCircle(x, y, 36 * dp, p);
+        c.drawCircle(x, y, ring, p);
         p.setStyle(Paint.Style.FILL);
         p.setColor(RED);
-        float m = shutterMorph.f();
-        float half = lerp(30 * dp, 14 * dp, m), radius = lerp(30 * dp, 5 * dp, m);
+        float m = shutterMorph.f(), inner = ring - 6 * dp;
+        float half = lerp(inner, (por ? 11 : 14) * dp, m);
+        float radius = lerp(inner, (por ? 4 : 5) * dp, m);
         rf.set(x - half, y - half, x + half, y + half);
         c.drawRoundRect(rf, radius, radius, p);
         c.restore();
 
-        // look pill (tap: Rec.709 <-> log)
+        // look pill (tap: Rec.709 <-> log); an icon-sized label in portrait
         boolean isLog = !look.equals("Rec.709");
-        value.setTextSize(12.5f * dp);
-        String lt = look.toUpperCase(Locale.US);
-        float lw = Math.min(100 * dp, Math.max(64 * dp, value.measureText(lt) + 22 * dp)), ly = lookY(), ls = press[B_LOOK].f();
+        value.setTextSize((por ? 11 : 12.5f) * dp);
+        String lt = por ? (isLog ? "LOG" : "709") : look.toUpperCase(Locale.US);
+        float ly = lookY(), ls = press[B_LOOK].f();
+        float lw = Math.min((por ? 54 : 100) * dp,
+                Math.max((por ? 44 : 64) * dp, value.measureText(lt) + 22 * dp));
+        float lx2 = lookX();
         c.save();
-        c.scale(ls, ls, x, ly);
-        rf.set(x - lw / 2, ly - 14 * dp, x + lw / 2, ly + 14 * dp);
+        c.scale(ls, ls, lx2, ly);
+        rf.set(lx2 - lw / 2, ly - (por ? 13 : 14) * dp, lx2 + lw / 2, ly + (por ? 13 : 14) * dp);
         p.setColor(isLog ? YELLOW : TILE);
-        c.drawRoundRect(rf, 14 * dp, 14 * dp, p);
+        c.drawRoundRect(rf, por ? 13 * dp : 14 * dp, por ? 13 * dp : 14 * dp, p);
         value.setColor(isLog ? 0xFF000000 : WHITE);
         value.setAlpha(recording ? 150 : 255);
-        c.drawText(lt, x, ly + 4.5f * dp, value);
+        c.drawText(lt, lx2, ly + 4.5f * dp, value);
         value.setColor(WHITE);
         value.setAlpha(255);
         c.restore();
 
         // gallery thumbnail
-        float gy = galleryY(), g = 23 * dp * press[B_GALLERY].f() * thumbPop.f();
-        rf.set(x - g, gy - g, x + g, gy + g);
+        float gx = galleryX(), gy = galleryY(), g = (por ? 19 : 23) * dp * press[B_GALLERY].f() * thumbPop.f();
+        rf.set(gx - g, gy - g, gx + g, gy + g);
+        float corner = (por ? 8 : 10) * dp;
         if (thumb != null) {
             BitmapShader sh = new BitmapShader(thumb, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
             float s = Math.max(rf.width() / thumb.getWidth(), rf.height() / thumb.getHeight());
@@ -582,62 +1031,50 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             thumbMatrix.postTranslate(rf.centerX() - thumb.getWidth() * s / 2, rf.centerY() - thumb.getHeight() * s / 2);
             sh.setLocalMatrix(thumbMatrix);
             p.setShader(sh);
-            c.drawRoundRect(rf, 10 * dp, 10 * dp, p);
+            c.drawRoundRect(rf, corner, corner, p);
             p.setShader(null);
         } else {
             p.setColor(TILE);
-            c.drawRoundRect(rf, 10 * dp, 10 * dp, p);
+            c.drawRoundRect(rf, corner, corner, p);
         }
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(1f * dp);
         p.setColor(0x4DFFFFFF);
-        c.drawRoundRect(rf, 10 * dp, 10 * dp, p);
+        c.drawRoundRect(rf, corner, corner, p);
     }
 
     // ---------------------------------------------------------------- status bar
-    // The readouts live in a black bar below the picture (between the side bars), so the
-    // picture stays clean. Slots are sized from the bar, not the picture, so any aspect ratio
-    // lays out the same; on narrow screens the least important readouts drop out.
+    // The manual readouts live in the black bar below the picture (between the side bars).
+    // Five fixed slots keep shutter, ISO, WB and exposure visible in both orientations; the
+    // timer moved to the top-left cluster, the battery to the persistent clock chip.
 
-    private static final int R_RES = 0, R_FPS = 1, R_SHUTTER = 2, R_ISO = 3, R_WB = 4, R_EV = 5, R_MIN = 6, R_BAT = 7;
+    private static final int R_SHUTTER = 0, R_ISO = 1, R_WB = 2, R_EV = 3, R_MIN = 4, R_METER = 5;
 
     private float rowY() {
         return getHeight() - insetB - 21 * dp;
     }
 
-    private float timerWidth() {
-        value.setTextSize(15 * dp);
-        return value.measureText("00:00:00") + 58 * dp;   // dot + time + audio meter
-    }
-
-    /** Slot rectangles for the readouts; null where one does not fit. */
+    /** Slot rectangles for the readouts; the audio meter only exists while recording. */
     private RectF[] rowLayout() {
-        float x0 = leftBar() + 4 * dp, x1 = getWidth() - rightBar() - 4 * dp;
-        float tw = timerWidth(), y = rowY();
-        int perSide = 4;
-        float slot = 0;
-        while (perSide > 2) {
-            slot = ((x1 - x0) / 2 - tw / 2) / perSide;
-            if (slot >= 46 * dp) break;
-            perSide--;
+        float x0 = leftBar() + 8 * dp, x1 = getWidth() - rightBar() - 8 * dp;
+        float y = rowY(), h = 32 * dp;
+        boolean meter = recording && audioOn;
+        float meterW = meter ? 26 * dp : 0;
+        float gap = 4 * dp;
+        float slot = (x1 - x0 - meterW - gap * (meter ? 5 : 4)) / 5f;
+        slot = Math.min(slot, 78 * dp);
+        float total = slot * 5 + meterW + gap * (meter ? 5 : 4);
+        float start = (x0 + x1 - total) / 2;
+        RectF[] r = new RectF[6];
+        for (int k = 0; k < 5; k++) {
+            float left = start + k * (slot + gap);
+            r[k] = new RectF(left, y - h / 2, left + slot, y + h / 2);
         }
-        slot = ((x1 - x0) / 2 - tw / 2) / perSide;
-        float w = Math.min(slot - 4 * dp, 74 * dp), h = 34 * dp;
-        RectF[] r = new RectF[8];
-        int[] left = {R_RES, R_FPS, R_SHUTTER, R_ISO};
-        int[] right = {R_WB, R_EV, R_MIN, R_BAT};
-        for (int k = 0; k < perSide; k++) {
-            float lc = x0 + slot * (k + 0.5f), rc = x1 - slot * (perSide - k - 0.5f);
-            r[left[k]] = new RectF(lc - w / 2, y - h / 2, lc + w / 2, y + h / 2);
-            r[right[k]] = new RectF(rc - w / 2, y - h / 2, rc + w / 2, y + h / 2);
+        if (meter) {
+            float left = start + 5 * (slot + gap);
+            r[R_METER] = new RectF(left, y - h / 2, left + meterW, y + h / 2);
         }
         return r;
-    }
-
-    private RectF timerRect() {
-        float x0 = leftBar() + 4 * dp, x1 = getWidth() - rightBar() - 4 * dp;
-        float cx = (x0 + x1) / 2, tw = timerWidth(), y = rowY();
-        return new RectF(cx - tw / 2, y - 15 * dp, cx + tw / 2, y + 15 * dp);
     }
 
     private void drawReadoutBar(Canvas c, RectF pic) {
@@ -652,108 +1089,42 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             ev = Math.abs(r.evBias) < 0.05f ? "0.0" : String.format(Locale.US, "%+.1f", r.evBias);
         }
         RectF[] lay = rowLayout();
-        if (lay[R_RES] != null) chip(c, lay[R_RES], B_RES, res, "RES");
-        if (lay[R_FPS] != null) chip(c, lay[R_FPS], B_FPS, String.valueOf(fps), "FPS");
-        if (lay[R_SHUTTER] != null) readout(c, lay[R_SHUTTER], shutter, angle, 0);
-        if (lay[R_ISO] != null) readout(c, lay[R_ISO], iso, "ISO", 0);
-        if (lay[R_WB] != null) readout(c, lay[R_WB], wb, "KELVIN", 0);
-        if (lay[R_EV] != null) readout(c, lay[R_EV], ev, locked ? "AE LOCK" : "EV",
+        readout(c, lay[R_SHUTTER], shutter, angle, 0);
+        readout(c, lay[R_ISO], iso, "ISO", 0);
+        readout(c, lay[R_WB], wb, "KELVIN", 0);
+        readout(c, lay[R_EV], ev, locked ? "AE LOCK" : "EV",
                 locked || Math.abs(bias) >= 0.05f ? YELLOW : 0);
-        if (lay[R_MIN] != null) {
-            String m = storageMin < 0 ? "—" : storageMin >= 600 ? "10h+" : String.valueOf(storageMin);
-            readout(c, lay[R_MIN], m, "MIN", storageMin >= 0 && storageMin < 5 ? RED : 0);
-        }
-        if (lay[R_BAT] != null) {
-            boolean low = battery >= 0 && battery <= 15 && !charging;
-            RectF b = lay[R_BAT];
-            value.setTextSize(13 * dp);
-            value.setColor(low ? 0xFFFF6961 : WHITE);
-            c.drawText(battery < 0 ? "—" : battery + "%", b.centerX(), b.centerY() - 1 * dp, value);
-            value.setColor(WHITE);
-            Icons.stroke(p, 15 * dp, charging ? 0xFF30D158 : low ? 0xFFFF6961 : GREY);
-            Icons.battery(c, p, b.centerX(), b.centerY() + 10 * dp, 15 * dp, battery / 100f, low);
-        }
-        // thin dividers between slots
-        p.setShader(null);
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(0xFF2C2C2E);
-        for (int k = 0; k < lay.length; k++) {
-            if (lay[k] == null || k == R_RES || k == R_FPS || k == R_WB) continue;   // keys have their own background
-            float x = lay[k].left - 2 * dp;
-            c.drawRect(x, rowY() - 11 * dp, x + Math.max(1, 0.7f * dp), rowY() + 11 * dp, p);
-        }
+        String m = storageMin < 0 ? "—" : storageMin >= 600 ? "10h+" : String.valueOf(storageMin);
+        readout(c, lay[R_MIN], m, "LEFT", storageMin >= 0 && storageMin < 5 ? RED : 0);
+        if (lay[R_METER] != null) drawAudioMeter(c, lay[R_METER]);
+    }
 
-        // centre: timer (red pill while recording, blinking dot, audio meter), or a status message
-        RectF tr = timerRect();
-        float ha = Math.max(0, Math.min(1, hudAlpha.f()));
-        float red = timerRed.f();
-        float ta = 1 - ha;
-        if (red > 0.01f) {
-            p.setColor(0xFFE0352B);
-            p.setAlpha((int) (255 * red * ta));
-            c.drawRoundRect(tr, 9 * dp, 9 * dp, p);
-            p.setAlpha(255);
-        }
-        long secs = recording ? (SystemClock.elapsedRealtime() - recStart) / 1000 : 0;
-        String t = String.format(Locale.US, "%02d:%02d:%02d", secs / 3600, (secs / 60) % 60, secs % 60);
-        value.setTextSize(15 * dp);
-        value.setAlpha((int) (255 * ta));
-        c.drawText(t, tr.centerX(), tr.centerY() + 5.5f * dp, value);
-        value.setAlpha(255);
-        if (recording && ta > 0.5f) {
-            if ((SystemClock.elapsedRealtime() / 500) % 2 == 0) {
-                p.setColor(WHITE);
-                c.drawCircle(tr.left + 14 * dp, tr.centerY(), 4 * dp, p);
-            }
-            if (audioOn) {
-                // audio: five bars, green / yellow / red
-                float lv = Math.max(0, Math.min(1, audioLevel.f()));
-                for (int k = 0; k < 5; k++) {
-                    float f0 = k / 5f;
-                    float bx = tr.right - 26 * dp + k * 4 * dp, bh = 6 * dp + k * 2.2f * dp;
-                    p.setColor(f0 < lv ? (k == 4 ? RED : k == 3 ? YELLOW : 0xFF30D158) : 0x55FFFFFF);
-                    rf.set(bx, tr.centerY() + 7 * dp - bh, bx + 2.6f * dp, tr.centerY() + 7 * dp);
-                    c.drawRoundRect(rf, 1.2f * dp, 1.2f * dp, p);
-                }
-            }
-        }
-        if (ha > 0.01f && hudText != null) {
-            value.setTextSize(13.5f * dp);
-            value.setColor(WHITE);
-            value.setAlpha((int) (255 * ha));
-            c.drawText(hudText, tr.centerX(), tr.centerY() + 5 * dp, value);
-            value.setAlpha(255);
+    private void drawAudioMeter(Canvas c, RectF r) {
+        float lv = Math.max(0, Math.min(1, audioLevel.f()));
+        float bw = 2.6f * dp, gap = 2f * dp;
+        float total = bw * 5 + gap * 4;
+        float x0 = r.centerX() - total / 2, base = r.centerY() + 11 * dp;
+        for (int k = 0; k < 5; k++) {
+            float f0 = k / 5f;
+            float bh = 5 * dp + k * 2.2f * dp;
+            float bx = x0 + k * (bw + gap);
+            p.setShader(null);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(f0 < lv ? (k == 4 ? RED : k == 3 ? YELLOW : 0xFF30D158) : 0x55FFFFFF);
+            rf.set(bx, base - bh, bx + bw, base);
+            c.drawRoundRect(rf, 1.2f * dp, 1.2f * dp, p);
         }
     }
 
     private void readout(Canvas c, RectF r, String v, String l, int accent) {
         value.setTextSize(13 * dp);
         value.setColor(accent == RED ? 0xFFFF6961 : accent != 0 ? accent : WHITE);
-        c.drawText(v, r.centerX(), r.centerY() + 0.5f * dp, value);
+        c.drawText(v, r.centerX(), r.centerY() - 1 * dp, value);
         value.setColor(WHITE);
         label.setTextSize(8.5f * dp);
         label.setColor(accent == YELLOW ? YELLOW : GREY);
-        c.drawText(l, r.centerX(), r.centerY() + 12.5f * dp, label);
+        c.drawText(l, r.centerX(), r.centerY() + 12 * dp, label);
         label.setColor(GREY);
-    }
-
-    /** Tappable format slot (resolution, frame rate): a subtle rounded key with a chevron. */
-    private void chip(Canvas c, RectF r, int id, String v, String l) {
-        float s = press[id].f();
-        c.save();
-        c.scale(s, s, r.centerX(), r.centerY());
-        p.setShader(null);
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(TILE);
-        c.drawRoundRect(r, 9 * dp, 9 * dp, p);
-        value.setTextSize(13 * dp);
-        value.setAlpha(recording ? 120 : 255);
-        c.drawText(v, r.centerX(), r.centerY() + 0.5f * dp, value);
-        value.setAlpha(255);
-        label.setTextSize(8.5f * dp);
-        label.setColor(GREY);
-        c.drawText(l + " ▾", r.centerX(), r.centerY() + 12.5f * dp, label);
-        c.restore();
     }
 
     private void drawHistogram(Canvas c, RectF pic) {
@@ -826,12 +1197,28 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         c.restore();
     }
 
+    /** Zoom bar, moved below the status chips when the picture is too narrow for both. */
+    private RectF zoomBarRect(RectF pic) {
+        float w = Math.min(pic.width() - 40 * dp, 320 * dp);
+        w = Math.max(80 * dp, Math.min(w, pic.width()));
+        float h = 46 * dp, top = pic.top + 12 * dp;
+        RectF sr = statusRect();
+        layoutStatusChips();
+        float clusterBottom = Math.max(resBounds.bottom, Math.max(fpsBounds.bottom, lookBounds.bottom));
+        if (top < sr.bottom + 4 * dp && pic.centerX() + w / 2 > sr.left - 34 * dp) {
+            top = sr.bottom + 6 * dp;
+        }
+        if (top < clusterBottom + 6 * dp && pic.centerX() + w / 2 > statusLeftEdge() - 6 * dp) {
+            top = clusterBottom + 6 * dp;
+        }
+        return new RectF(pic.centerX() - w / 2, top, pic.centerX() + w / 2, top + h);
+    }
+
     /** Zoom slider: drag the track, tap a lens stop, or pinch anywhere on the picture. */
     private void drawZoomSlider(Canvas c, RectF pic) {
         if (zoomPresets.length < 2 || isSwitching()) return;
-        float w = Math.min(pic.width() - 40 * dp, 320 * dp), h = 46 * dp;
-        RectF bar = new RectF(pic.centerX() - w / 2, pic.top + 12 * dp,
-                pic.centerX() + w / 2, pic.top + 12 * dp + h);
+        RectF bar = zoomBarRect(pic);
+        float h = bar.height();
         p.setShader(null);
         p.setStyle(Paint.Style.FILL);
         p.setColor(0xCC161618);
@@ -893,9 +1280,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     private int zoomHit(float x, float y, RectF pic) {
         if (zoomPresets.length < 2 || isSwitching()) return -1;
-        float w = Math.min(pic.width() - 40 * dp, 320 * dp), h = 46 * dp;
-        RectF bar = new RectF(pic.centerX() - w / 2, pic.top + 12 * dp,
-                pic.centerX() + w / 2, pic.top + 12 * dp + h);
+        RectF bar = zoomBarRect(pic);
         if (!bar.contains(x, y)) return -1;
         // the stop labels at the bottom take a tap; anywhere else is the track
         if (y > bar.top + 26 * dp) {
@@ -947,7 +1332,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     }
 
     /** The lens picker: one row per lens - name, 35 mm equivalent, real focal length. */
-    private void drawLensMenu(Canvas c) {        float a = Math.max(0, Math.min(1, lensMenuA.f()));
+    private void drawLensMenu(Canvas c) {
+        float a = Math.max(0, Math.min(1, lensMenuA.f()));
         if (a < 0.01f || lenses.isEmpty()) return;
         RectF first = menuRow(0), last = menuRow(lenses.size() - 1);
         RectF box = new RectF(first.left, first.top, first.right, last.bottom);
@@ -989,6 +1375,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         }
         value.setColor(WHITE);
         value.setAlpha(255);
+        label.setColor(GREY);
+        p.setAlpha(255);
         c.restore();
     }
 
@@ -998,28 +1386,51 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     // ------------------------------------------------------------------ touch
 
+    private float minimalShutterX() {
+        return shutterX();
+    }
+
+    private float minimalShutterY() {
+        return shutterY();
+    }
+
+    private RectF minimalLensBounds() {
+        // The minimal layout currently shows only the record button; keep the lens picker
+        // reachable through the full chrome instead of inventing an invisible hit target.
+        return new RectF();
+    }
+
     private int hit(float x, float y) {
-        float r = 32 * dp;
+        if (chromeHidden()) {
+            // Minimal state: only the record button is live; everything else wakes the chrome.
+            if (near(x, y, shutterX(), shutterY(), shutterRing() + 10 * dp)) return B_SHUTTER;
+            return -2;
+        }
         if (lensMenu) {
             for (int k = 0; k < lenses.size(); k++) if (menuRow(k).contains(x, y)) return MENU_ROW + k;
             return -3;   // any other tap closes the menu
         }
-        if (lenses.size() > 1 && Math.abs(x - rightX()) < 46 * dp && Math.abs(y - lensY()) < 20 * dp) return B_LENS;
+        if (statusToggleVisible() && statusToggleBounds.contains(x, y)) return B_MINIMAL;
+        if (statusBounds.contains(x, y)) return -4;   // clock / battery do not focus the picture
+        layoutStatusChips();
+        if (resBounds.contains(x, y)) return B_RES;
+        if (fpsBounds.contains(x, y)) return B_FPS;
+        if (lookBounds.contains(x, y)) return B_LOOK;
+        if (recBounds.contains(x, y)) return -4;      // elapsed time is not a focus target
+
+        boolean por = portrait();
+        if (lenses.size() > 1
+                && Math.abs(x - lensButtonX()) < (por ? 34 : 52) * dp
+                && Math.abs(y - lensY()) < (por ? 22 : 20) * dp) return B_LENS;
+        float tr = (por ? 23 : 32) * dp;
         for (int i = 0; i < 5; i++) {
-            if (Math.abs(x - leftX()) < r && Math.abs(y - tileY(i)) < r) return i;
+            if (near(x, y, tileX(i), tileY(i), tr)) return i;
         }
-        float rx = rightX();
-        if (near(x, y, rx, midY(), 44 * dp)) return B_SHUTTER;
-        if (near(x, y, rx, galleryY(), r)) return B_GALLERY;
-        if (near(x, y, rx, settingsY(), r)) return B_SETTINGS;
-        if (Math.abs(x - rx) < 50 * dp && Math.abs(y - lookY()) < 22 * dp) return B_LOOK;
-        RectF[] lay = rowLayout();
-        for (int k : new int[]{R_RES, R_FPS}) {
-            if (lay[k] == null) continue;
-            RectF cr = new RectF(lay[k]);
-            cr.inset(-4 * dp, -8 * dp);
-            if (cr.contains(x, y)) return k == R_RES ? B_RES : B_FPS;
-        }
+        if (near(x, y, shutterX(), shutterY(), shutterRing() + 8 * dp)) return B_SHUTTER;
+        if (near(x, y, galleryX(), galleryY(), (por ? 28 : 32) * dp)) return B_GALLERY;
+        if (near(x, y, settingsX(), settingsY(), (por ? 28 : 32) * dp)) return B_SETTINGS;
+        if (Math.abs(x - lookX()) < (por ? 30 : 50) * dp
+                && Math.abs(y - lookY()) < 22 * dp) return B_LOOK;
         RectF pic = picture();
         int z = zoomHit(x, y, pic);
         if (z >= 0) return z;
@@ -1047,7 +1458,18 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 longFired = false;
                 dragBias = false;
                 pinching = false;
+                boolean hidden = chromeHidden();
+                pressedFromHidden = hidden;
                 pressed = hit(x, y);
+                if (hidden) {
+                    zoomDragging = false;
+                    if (pressed == B_SHUTTER) shutterPress.to(0.9);
+                    else if (pressed >= 0 && pressed < press.length) press[pressed].to(0.88);
+                    if (pressed == -2 || pressed == -1) pressed = -1;
+                    showControls();
+                    kick();
+                    return true;
+                }
                 zoomDragging = pressed == ZOOM_SLIDER;
                 if (zoomDragging) {
                     zoomThumb.snap(1.5);
@@ -1059,7 +1481,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                     biasAtDown = bias;
                     postDelayed(longPress, 500);
                 }
-                kick();
+                showControls();
                 return true;
             }
             case MotionEvent.ACTION_POINTER_DOWN: {
@@ -1119,18 +1541,33 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 removeCallbacks(longPress);
                 int b = pressed;
                 pressed = -1;
+                boolean fromHidden = pressedFromHidden;
+                pressedFromHidden = false;
                 shutterPress.to(1);
                 for (Spring s : press) s.to(1);
                 kick();
                 if (ev.getActionMasked() == MotionEvent.ACTION_CANCEL) {
                     zoomDragging = false;
                     zoomThumb.to(1);
+                    showControls();
                     return true;
                 }
                 if (zoomDragging) {
                     zoomDragging = false;
                     zoomThumb.to(1);
                     snapZoom();
+                    showControls();
+                    return true;
+                }
+                showControls();
+                if (fromHidden) {
+                    // The first tap only wakes the chrome, except for the minimal essentials.
+                    if (b == B_SHUTTER && near(x, y, minimalShutterX(), minimalShutterY(), 44 * dp)) {
+                        click(B_SHUTTER);
+                    } else if (b == B_LENS && lenses.size() > 1
+                            && minimalLensBounds().contains(x, y)) {
+                        click(B_LENS);
+                    }
                     return true;
                 }
                 if (b == PICTURE) {
@@ -1173,8 +1610,14 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     }
 
     private void click(int b) {
-        if (isSwitching() && b != B_GALLERY) return;   // camera restarting
+        if (isSwitching() && b != B_GALLERY && b != B_MINIMAL) return;   // camera restarting
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        if (b == B_MINIMAL) {
+            setMinimalMode(!minimalMode);
+            cb.onMinimalMode(minimalMode);
+            return;
+        }
+        showControls();
         if (b >= ZOOM_CHIP) {
             int k = b - ZOOM_CHIP;
             if (k >= 0 && k < zoomPresets.length) {
@@ -1205,7 +1648,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             case B_LOOK: if (!recording) cb.onLookToggle(); break;
             case B_RES: if (!recording) cb.onResolutionCycle(); break;
             case B_FPS: if (!recording) cb.onFpsCycle(); break;
-            case B_LENS: if (!recording) setLensMenu(!lensMenu); break;
+            case B_LENS: if (!recording && lenses.size() > 1) setLensMenu(!lensMenu); break;
             default: break;
         }
         invalidate();
@@ -1214,6 +1657,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private void setLensMenu(boolean open) {
         lensMenu = open;
         lensMenuA.to(open ? 1 : 0);
+        if (open) showControls();
         kick();
     }
 
@@ -1247,6 +1691,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         moving |= lensMenuA.step(dt);
         moving |= cover.step(dt);
         moving |= levelAlpha.step(dt);
+        moving |= chrome.step(dt);
         boolean zoomMoving = zoomSlide.step(dt);
         moving |= zoomMoving;
         moving |= zoomThumb.step(dt);

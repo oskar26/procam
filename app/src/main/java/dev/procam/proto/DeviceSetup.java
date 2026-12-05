@@ -288,7 +288,7 @@ final class DeviceSetup {
      * 2.6x telephoto at the real optical stop. Prefer the hidden camera when it is a drop-in
      * replacement: same physical lenses, same main field of view, RAW and logical zoom.
      */
-    private void preferOpticalLogical(CameraManager cm) throws Exception {
+    private void preferOpticalLogical(CameraManager cm) {
         if (chars == null || !"xiaomi".equalsIgnoreCase(Build.MANUFACTURER)) return;
         java.util.Set<String> phys = chars.getPhysicalCameraIds();
         if (phys.size() < 2) return;
@@ -296,7 +296,12 @@ final class DeviceSetup {
         if (facing == null || facing != CameraMetadata.LENS_FACING_BACK) return;
         float eq = equivalent(chars);
         if (eq <= 0) return;
-        String[] visible = cm.getCameraIdList();
+        String[] visible;
+        try {
+            visible = cm.getCameraIdList();
+        } catch (Exception e) {
+            return;
+        }
         for (int i = 0; i < 16; i++) {
             String id = String.valueOf(i);
             if (id.equals(cameraId)) continue;
@@ -583,11 +588,12 @@ final class DeviceSetup {
     /**
      * A lens stop is advertised by its optical ratio rounded to a tenth (2.6x). Hall sensors
      * and room for crop differ, so the geometry can land just below it (59.4mm / 23.1mm =
-     * 2.57x) and a HAL switches only at 2.6x. Use the advertised stop for telephoto lenses so
-     * the zoom slider actually reaches the tele lens at 2.6x; keep the fine 0.62x ultra-wide.
+     * 2.57x) and a HAL switches only at 2.6x. Round telephoto stops up to the advertised tenth
+     * so the slider actually reaches the tele lens at 2.6x; keep the fine 0.62x ultra-wide.
      */
     private static float presetRatio(float ratio) {
-        return ratio >= 1.5f ? Math.round(ratio * 10) / 10f : Math.round(ratio * 100) / 100f;
+        if (ratio < 1.5f) return Math.round(ratio * 100) / 100f;
+        return (float) (Math.ceil(ratio * 10f - 0.0001f) / 10f);
     }
 
     /** Whether any hardware HEVC Main10 encoder exists (decides the 10/8-bit EGL config early). */

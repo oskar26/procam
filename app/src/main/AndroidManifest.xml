@@ -3,6 +3,10 @@
 
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- select the Bluetooth SCO / communication route while recording -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- enumerate connected Bluetooth headsets for microphone routing -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- gyro above 200 Hz for stabilization -->
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <!-- in-app gallery: reading ProCam recordings (owned media needs no permission) -->

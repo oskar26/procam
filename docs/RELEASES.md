@@ -62,6 +62,7 @@ versionCode = MAJOR * 20_000_000 + MINOR * 200_000 + PATCH * 2_000 + STAGE
 | `0.1.0-beta` | `0 + 200,000 + 0 + 800` | 200,800 (historical build: 1) |
 | `0.2.0-beta` | `0 + 400,000 + 0 + 800` | **400,800** |
 | `0.2.0-beta.1` | `0 + 400,000 + 0 + 801` | 400,801 |
+| `0.3.0-beta` | `0 + 600,000 + 0 + 800` | **600,800** |
 | `0.2.0` | `0 + 400,000 + 0 + 1,600` | 401,600 |
 | `1.0.0-rc.2` | `20,000,000 + 0 + 0 + 1,202` | 20,001,202 |
 | `1.0.0` | `20,000,000 + 0 + 0 + 1,600` | 20,001,600 |
@@ -70,7 +71,7 @@ versionCode = MAJOR * 20_000_000 + MINOR * 200_000 + PATCH * 2_000 + STAGE
 
 Limits: `MAJOR`, `MINOR` and `PATCH` are each 0–99; `N` must stay inside its stage range. The highest possible code is 1,999,999,999.
 
-`0.1.0-beta` shipped with `versionCode 1` before the formula existed. It is recorded retrospectively as 200,800; the historical code 1 stays as it was. The current target, `0.2.0-beta`, is **400,800**.
+`0.1.0-beta` shipped with `versionCode 1` before the formula existed. It is recorded retrospectively as 200,800; the historical code 1 stays as it was. The current target, `0.3.0-beta`, is **600,800**.
 
 ## 2. Codenames
 
@@ -220,17 +221,43 @@ A release that misses a data-safety check does not ship. A missing feature is no
 - **Gallery scope.** The gallery lists ProCam and VidUltra recordings, not every video on the phone. It needs video read permission. The first scan of a very large library can take a moment.
 - **Apple Log LUT preview only.** There is no general LUT import, no LUT library and no burn-in. Other log profiles are previewed as log or through the existing "show log as Rec.709" viewfinder option, not through their own conversion LUT.
 - **Manual controls are stepped.** ISO, shutter, white balance and focus are presets, not continuous sliders. There is no Kelvin/tint control, no focus peaking, no focus pull and no waveform.
-- **Audio is basic.** One 48 kHz stereo AAC track from the phone's camcorder source, with a level meter but no gain, monitoring or external-input selection.
+- **Audio has one encoded track.** 48 kHz stereo AAC-LC at 256 kbps, with a level meter and a source picker for Auto, built-in, wired, USB and Bluetooth. Bluetooth uses SCO and is voice-grade; there is no gain control or live monitoring.
 - **No ProRes, AV1, RAW photo, timelapse or guaranteed 4K60.** The app records HEVC Main10 or H.264 8-bit at up to 4K30, depending on the phone. There is no metadata sidecar yet. The gallery info panel shows container and stream metadata plus device and folder; it does not show lens, ISO, shutter, white balance or gyro because those are not written to a sidecar.
 - **Background recording depends on Android.** Foreground-service rules, notification settings and OEM battery policy can still end a long background take. Keep notifications enabled for ProCam; some vendor builds are more aggressive than stock Android.
 
 ### Upgrade notes
 
-- The published build must report `versionName 0.2.0-beta` and `versionCode 400800`. For a ProCam install with the same application ID and signing key, this is higher than the historical `0.1.0-beta` code (`versionCode 1`), so Android treats it as an upgrade.
+- The published build must report `versionName 0.3.0-beta` and `versionCode 600800`. For a ProCam install with the same application ID and signing key, this is higher than `0.2.0-beta` (`versionCode 400800`), so Android treats it as an upgrade.
 - Upgrading over an existing ProCam install requires the same signing key. A debug-signed CI build and a release-signed build cannot update over each other; uninstall the old build first. Recordings in `DCIM/ProCam` are not removed by an uninstall.
 - The `0.1.0-beta` public beta was published as VidUltra. ProCam uses a different application ID and installs alongside it. Settings are not imported. Recordings in `DCIM/VidUltra` stay where they are and appear in the new gallery.
 - Coming from a ProCam build made after the rename with the same key: existing settings are kept. New options default to screen-off recording on, battery saver off, noise reduction on with Balanced denoise, and gallery sorting by newest.
 - The first gallery open asks for video read access. Denying it leaves the gallery empty; the permission can be granted later in Android settings.
-- For an existing ProCam install, no settings or file-format migration is required for `0.2.0-beta`. Recordings remain standard MP4 files with HEVC Main10 or H.264 video and AAC audio.
+- For an existing ProCam install, no settings or file-format migration is required for `0.3.0-beta`. Recordings remain standard MP4 files with HEVC Main10 or H.264 video and AAC audio.
+
+## 0.3.0-beta — Latitude
+
+**Release focus:** portrait-friendly framing, a quieter camera UI and more audio inputs.
+
+### Highlights
+
+- **Portrait and minimal chrome.** The camera now works in portrait and landscape. Controls auto-hide after a few seconds; a persistent top-corner pill keeps the clock and battery visible. Minimal mode leaves only the record button and live indicator.
+- **Clearer settings.** The sheet is a scrollable bottom panel with Camera / Tools / Audio tabs, grouped rows and switches on the right. The old dark visual language is retained.
+- **Audio source picker.** Choose Auto, Built-in, Wired, USB or Bluetooth. The recording path prefers the selected device and routes Bluetooth SCO on supported phones.
+- **Optical lens switching.** 1x selects the wide lens (23 mm equivalent) and 2.6x selects the telephoto lens (59 mm) immediately, using the hidden logical camera when the OEM exposes it.
+- **Gallery polish.** The gallery adapts to landscape with three columns and keeps the day sections, single sort menu, month rail and compact list rows.
+- **Stability.** Fixed a gyroscope sensor-listener leak that could exhaust Android's 128-listener limit after repeated camera retries. Camera open now re-selects a lens if the vendor camera service drops it.
+
+### Known limitations
+
+- **Bluetooth audio is voice-grade.** HFP/SCO microphones are typically mono and narrowband, and the link can take a few hundred milliseconds to engage. A2DP-only headsets have no microphone.
+- **Accessory routing is not hardware-tested here.** Wired, USB and Bluetooth sources depend on the phone's audio policy and the accessory. USB microphones may need a powered OTG connection; the encoder remains fixed at 48 kHz stereo.
+- **Runtime Bluetooth permission.** Android 12+ asks for `BLUETOOTH_CONNECT`; denying it leaves Bluetooth diagnostics and some routes unavailable.
+- **Still stepped manual controls.** ISO, shutter, white balance and focus remain presets. Continuous ISO/shutter, Kelvin/tint, focus peaking, zebras and waveform are planned, not shipped (see `docs/FINAL_CAMERA_PARITY.md`).
+- **Gallery list.** Compact rows are implemented; the list toggle still needs a final on-device pass after the landscape gallery change.
+
+### Upgrade notes
+
+- Requires the same signing key as the installed ProCam build. Settings and recordings are preserved.
+- Audio source defaults to Auto. Existing recordings are unchanged.
 
 *Product names and trademarks belong to their respective owners.*

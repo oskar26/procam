@@ -119,6 +119,8 @@ final class Engine {
     static float shutterCapMs = 16.67f;
     static int flickerHz = 50;
     static boolean filmShutter = true;       // 180-degree shutter while calm (AeController)
+    // Audio input route for the next clip (see AudioRouting). null = follow the saved setting.
+    static volatile String audioSourceOverride;
     private AeController ae;
     private int aeRequestFrames;
     private float liftAnchor = 1.275f;   // highlight cap (HIGH_CAP of clip) in scene-linear units
@@ -327,6 +329,19 @@ final class Engine {
         });
     }
 
+    /**
+     * Audio input route for the next clip. Pass null to follow the saved setting again; the
+     * route is applied when the AudioRecord is created, so it does not interrupt a running clip.
+     */
+    static void setAudioSource(String source) {
+        audioSourceOverride = source == null ? null : AudioRouting.normalize(source);
+    }
+
+    private String currentAudioSource() {
+        String s = audioSourceOverride;
+        return s != null ? s : AudioRouting.storedSource(context);
+    }
+
     /** Zoom ratio of the logical camera (0.6 = ultra-wide, 1 = main, >1 = tele / digital). */
     void setZoom(float z) {
         if (setup == null) {   // called between engines: the value is clamped when the camera opens
@@ -337,7 +352,6 @@ final class Engine {
             float nz = Math.max(zoomMin, Math.min(zoomMax, z));
             if (Math.abs(nz - zoom) < 0.001f) return;
             zoom = nz;
-            Log.i("PROCAMZ", "setZoom " + nz);   // TEMP lens verification
             if (session != null) streamRaw(rawActive());
         });
     }
@@ -2285,7 +2299,7 @@ final class Engine {
             if (stab != null) stab.enabled = eis;
             // Audio and video share the same time base. Starting audio first also gives the muxer
             // its second track sooner, so the first video samples are not held back.
-            audio = new AudioEncoder(m, recordBaseNs);
+            audio = new AudioEncoder(m, recordBaseNs, context, currentAudioSource());
             audio.start();
             recording = true;
             streamRaw(true);

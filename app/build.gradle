@@ -10,8 +10,8 @@ android {
         applicationId = 'dev.procam.proto'
         minSdk = 33
         targetSdk = 35
-        versionCode = 400800
-        versionName = '0.2.0-beta'
+        versionCode = 600800
+        versionName = '0.3.0-beta'
     }
 
     // Builds to share are signed as Pixelgamer4k: gradle assembleRelease -Pprocam.signing=<signing.properties>

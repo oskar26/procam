@@ -53,8 +53,8 @@ public class MainActivity extends Activity {
         public void onReceive(Context c, Intent i) {
             if (ACTION_VIEW.equals(i.getAction())) engine.togglePreview709();
             else if (ACTION_MATRIX.equals(i.getAction())) engine.setMatrixSource(i.getStringExtra("src"));
-            else if (i.hasExtra("on")) engine.setRecording(i.getBooleanExtra("on", false));
-            else engine.toggleRecording();
+            else if (i.hasExtra("on")) setRecording(i.getBooleanExtra("on", false));
+            else setRecording(!engine.isRecording());
         }
     };
 
@@ -151,7 +151,7 @@ public class MainActivity extends Activity {
             openCamera(engine);
         } else {
             requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO,
-                    Manifest.permission.POST_NOTIFICATIONS}, 1);
+                    Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.BLUETOOTH_CONNECT}, 1);
         }
     }
 
@@ -332,6 +332,7 @@ public class MainActivity extends Activity {
         Engine.manualShutterNs = settings.manualShutterNs();
         Engine.manualWbMode = Settings.WB_MODES[settings.wb];
         Engine.manualFocusDiopters = Settings.FOCUS_DIOPTERS[settings.manualFocus];
+        Engine.setAudioSource(settings.audioSource);
         NoiseReducer.grain = Settings.GRAIN[settings.grain];
         applyDenoise(settings.denoise);
     }
@@ -435,6 +436,9 @@ public class MainActivity extends Activity {
             case "batterySaver":
                 engine.setBatterySaver(settings.batterySaver);
                 break;
+            case "audioSource":
+                Engine.setAudioSource(settings.audioSource);
+                break;
             case "grid":
             case "histogram":
             case "audioMeter":
@@ -481,6 +485,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** UI and adb recording commands share the same audio-route setup. */
+    private void setRecording(boolean on) {
+        if (engine == null) return;
+        if (on) {
+            Engine.setAudioSource(settings.audioSource);
+        }
+        engine.setRecording(on);
+    }
+
     private final CameraUi.Callbacks uiCallbacks = new CameraUi.Callbacks() {
         @Override
         public void onShutter() {
@@ -488,7 +501,7 @@ public class MainActivity extends Activity {
                 ui.showHud("Storage Full");
                 return;
             }
-            engine.setRecording(!engine.isRecording());
+            setRecording(!engine.isRecording());
         }
 
         @Override
@@ -864,7 +877,9 @@ public class MainActivity extends Activity {
         }
         RecordingService.stop(this);
         Engine e = engine;
-        lifecycle.execute(() -> e.release(2000));
+        lifecycle.execute(() -> {
+            e.release(2000);
+        });
         lifecycle.shutdown();
         DiagLog.cleanExit();
         super.onDestroy();

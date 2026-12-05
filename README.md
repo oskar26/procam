@@ -8,7 +8,7 @@ with gyro stabilization, film-like noise reduction, an iPhone-style auto look an
 
 <p align="center"><img src="docs/screenshots/viewfinder.jpg" alt="Viewfinder"></p>
 
-> **Beta. Snapdragon 8 Gen 2 or equivalent required.** The current build is `0.2.0-beta "Push"`.
+> **Beta. Snapdragon 8 Gen 2 or equivalent required.** The current build is `0.3.0-beta "Latitude"`.
 > ProCam works only on phones with a Snapdragon chip — MediaTek and Exynos phones are not supported because
 > of hardware limitations. See [Requirements](#requirements). Expect rough edges and please report them
 > (see [Reporting a problem](#reporting-a-problem)).
