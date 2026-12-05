@@ -17,7 +17,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 
-import java.text.DateFormat;
+import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
@@ -90,7 +90,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     // chrome (all side / bottom controls) auto-hides; the clock and battery stay
     private static final long AUTO_HIDE_MS = 4000;
     private final Spring chrome = new Spring(0.34, 1, 1);
-    private final DateFormat clockFormat;
+    private final SimpleDateFormat clockFormat;
     private String clockText = "";
     private boolean minimalMode, pressedFromHidden;
     private final RectF statusBounds = new RectF();
@@ -192,13 +192,12 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             B_SHUTTER = 5, B_GALLERY = 6, B_SETTINGS = 7, B_LOOK = 8, B_RES = 9, B_FPS = 10, B_LENS = 11,
             B_MINIMAL = 12,
             ZOOM_CHIP = 300, ZOOM_SLIDER = 400, MENU_ROW = 200, PICTURE = 100;
-    private static final String[] TILE_LABELS = {"LIVE", "AE/AF", "STAB", "NR", "TONE"};
 
     CameraUi(Context c, Callbacks cb) {
         super(c);
         this.cb = cb;
         dp = c.getResources().getDisplayMetrics().density;
-        clockFormat = android.text.format.DateFormat.getTimeFormat(c);
+        clockFormat = new SimpleDateFormat("HH:mm", Locale.US);
         updateClock();
         for (int i = 0; i < press.length; i++) press[i] = new Spring(0.28, 0.55, 1);
         for (int i = 0; i < glow.length; i++) glow[i] = new Spring(0.3, 1, 0);
@@ -452,7 +451,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private float lensY() { return portrait() ? portraitMainY() : (settingsY() + 26 * dp + midY() - 44 * dp) / 2; }
 
     /** Portrait: one compact row of controls above the readout bar. */
-    private float portraitMainY() { return getHeight() - insetB - 80 * dp; }
+    private float portraitMainY() { return getHeight() - insetB - 84 * dp; }
     private float portraitToggleY() { return getHeight() - insetB - 160 * dp; }
     private float portraitToggleSpacing() {
         float room = getWidth() - insetL - insetR - 42 * dp;
@@ -777,8 +776,11 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private void drawHud(Canvas c) {
         float a = Math.max(0, Math.min(1, hudAlpha.f()));
         if (a < 0.01f || hudText == null) return;
+        float maxW = getWidth() - insetL - insetR - 24 * dp;
         value.setTextSize(13.5f * dp);
-        float tw = Math.min(getWidth() - insetL - insetR - 24 * dp, value.measureText(hudText) + 26 * dp);
+        float textW = value.measureText(hudText);
+        if (textW + 26 * dp > maxW) value.setTextSize(13.5f * dp * (maxW - 26 * dp) / textW);
+        float tw = Math.min(maxW, value.measureText(hudText) + 26 * dp);
         float cx = (insetL + getWidth() - insetR) / 2f;
         float cy = getHeight() - bottomBar() - 22 * dp;
         RectF pill = new RectF(cx - tw / 2, cy - 15 * dp, cx + tw / 2, cy + 15 * dp);
@@ -1363,20 +1365,6 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     // ------------------------------------------------------------------ touch
 
-    private float minimalShutterX() {
-        return shutterX();
-    }
-
-    private float minimalShutterY() {
-        return shutterY();
-    }
-
-    private RectF minimalLensBounds() {
-        // The minimal layout currently shows only the record button; keep the lens picker
-        // reachable through the full chrome instead of inventing an invisible hit target.
-        return new RectF();
-    }
-
     private int hit(float x, float y) {
         if (chromeHidden()) {
             // Minimal state: only the record button is live; everything else wakes the chrome.
@@ -1538,12 +1526,10 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 }
                 showControls();
                 if (fromHidden) {
-                    // The first tap only wakes the chrome, except for the minimal essentials.
-                    if (b == B_SHUTTER && near(x, y, minimalShutterX(), minimalShutterY(), 44 * dp)) {
+                    // The first tap only wakes the chrome, except for the record button.
+                    if (b == B_SHUTTER
+                            && near(x, y, shutterX(), shutterY(), shutterRing() + 10 * dp)) {
                         click(B_SHUTTER);
-                    } else if (b == B_LENS && lenses.size() > 1
-                            && minimalLensBounds().contains(x, y)) {
-                        click(B_LENS);
                     }
                     return true;
                 }
