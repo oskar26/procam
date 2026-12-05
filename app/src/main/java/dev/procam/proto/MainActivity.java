@@ -101,6 +101,7 @@ public class MainActivity extends Activity {
         switching = true;
         engine = new Engine(this);
         engine.setListener(engineListener);
+        applyMonitoringToEngine();
         view.getHolder().setFormat(Engine.eightBit ? PixelFormat.RGBA_8888 : PixelFormat.RGBA_1010102);
         view.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override
@@ -217,7 +218,8 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     setup = s;
                     sheet.setCapabilities(s);
-                    String sel = settings.camera;
+                    String wanted = engine != null ? engine.requestedLensId() : null;
+                    String sel = wanted != null && !wanted.isEmpty() ? wanted : settings.camera;
                     boolean found = false;
                     for (DeviceSetup.Lens l : lenses) if (l.id.equals(sel)) found = true;
                     if (!found) {
@@ -229,7 +231,15 @@ public class MainActivity extends Activity {
                         }
                     }
                     if (sel == null || sel.isEmpty()) sel = s.cameraId;
+                    if (!sel.equals(settings.camera)) {
+                        settings.camera = sel;
+                        for (DeviceSetup.Lens l : lenses)
+                            if (l.id.equals(sel) && l.zoom > 0) settings.zoom = l.zoom;
+                        settings.save();
+                        Log.i("PROCAM", "lens resolved: " + sel + " zoom " + settings.zoom);
+                    }
                     ui.setLenses(lenses, sel);
+                    if (engine != null) engine.setOpticalLens(sel);
                     float[] ratios = new float[s.zoomPresets.size()];
                     String[] labels = new String[ratios.length];
                     for (int k = 0; k < ratios.length; k++) {
@@ -237,6 +247,12 @@ public class MainActivity extends Activity {
                         labels[k] = s.zoomPresets.get(k).label;
                     }
                     ui.setZoomPresets(ratios, labels, settings.zoom, s.zoomMin, s.zoomMax);
+                    ui.setManualRanges(s.isoRange != null ? s.isoRange.getLower() : Settings.ISO_MIN,
+                            s.isoRange != null ? s.isoRange.getUpper() : Settings.ISO_MAX,
+                            s.exposureRangeNs != null ? s.exposureRangeNs.getLower() : 1_000L,
+                            s.exposureRangeNs != null ? s.exposureRangeNs.getUpper() : 1_000_000_000L,
+                            s.minimumFocusDistance, s.manualSensor, s.manualFocus,
+                            s.manualWhiteBalance, s.fps);
                     reflectSettingsInUi();
 
                 });
@@ -261,7 +277,10 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReadout(Engine.Readout r) {
-                runOnUiThread(() -> ui.setReadout(r));
+                runOnUiThread(() -> {
+                    lastFocusDiopters = r.focusDiopters;
+                    ui.setReadout(r);
+                });
             }
 
             @Override
@@ -270,6 +289,26 @@ public class MainActivity extends Activity {
                     ui.hideFocus();
                     ui.setLocked(false);
                 });
+            }
+
+            @Override
+            public void onLensSwitch(String cameraId, boolean success, String detail) {
+                runOnUiThread(() -> {
+                    Log.i("PROCAM", "lens result: " + cameraId + " success=" + success + " " + detail);
+                    ui.setSwitching(null);
+                    if (success) {
+                        updateLensSelection(cameraId);
+                        ui.showHud("Lens " + lensName(cameraId));
+                    } else if (detail != null) {
+                        ui.showHud("Lens switch failed");
+                        Toast.makeText(MainActivity.this, detail, Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+
+            @Override
+            public void onPreviewAnalysis(Engine.PreviewAnalysis a) {
+                runOnUiThread(() -> ui.setPreviewAnalysis(a));
             }
         };
 
@@ -307,6 +346,7 @@ public class MainActivity extends Activity {
     }
 
     private void applySettingsToPipeline() {
+        settings.syncLegacyControls();
         int[] sz = settings.size();
         DeviceSetup.targetW = sz[0];
         DeviceSetup.targetH = sz[1];
@@ -327,14 +367,30 @@ public class MainActivity extends Activity {
         Engine.flickerHz = settings.flicker == 1 ? 60 : 50;
         Engine.instantStart = !settings.batterySaver;
         Engine.previewEveryWhileRecording = settings.batterySaver ? 3 : 1;
+        // Continuous manual values (schema 3); the legacy index rows are mapped first.
         Engine.manualExposure = settings.manualExposure;
-        Engine.manualIso = Settings.MANUAL_ISO[settings.manualIso];
+        Engine.manualIso = settings.isoValue;
         Engine.manualShutterNs = settings.manualShutterNs();
+        Engine.manualShutterAngle = settings.shutterAngle(settings.fpsValue());
+        Engine.manualIsoOn = settings.manualIsoOn || settings.manualExposure;
+        Engine.manualShutterOn = settings.manualShutterOn || settings.manualExposure;
+        Engine.manualWbOn = settings.manualWb;
+        Engine.manualWbKelvin = settings.wbKelvin;
+        Engine.manualWbTint = settings.wbTint;
         Engine.manualWbMode = Settings.WB_MODES[settings.wb];
-        Engine.manualFocusDiopters = Settings.FOCUS_DIOPTERS[settings.manualFocus];
+        Engine.manualFocusDiopters = settings.manualFocusOn ? settings.focusDiopters : -1f;
         Engine.setAudioSource(settings.audioSource);
+        AudioEncoder.setGainDb(settings.audioGainDb());
         NoiseReducer.grain = Settings.GRAIN[settings.grain];
         applyDenoise(settings.denoise);
+    }
+
+    /** Preview overlays and their thresholds, applied to the running engine. */
+    private void applyMonitoringToEngine() {
+        if (engine == null) return;
+        engine.setPreviewAnalyzerEnabled(settings.peaking || settings.zebra || settings.clipping);
+        engine.setPeakingThreshold(settings.peaking ? 22 : 255);
+        engine.setZebraThresholds(settings.zebra ? settings.zebraIre : 109f, -1f);
     }
 
     private void reflectSettingsInUi() {
@@ -346,6 +402,13 @@ public class MainActivity extends Activity {
         ui.setHistogram(settings.histogram);
         ui.setAudioMeter(settings.audioMeter);
         ui.setLook(settings.lookLabel());
+        ui.setManualState(settings.manualExposure, settings.isoValue, settings.manualShutterNs(),
+                settings.manualIsoOn, settings.manualShutterOn, settings.manualWb,
+                settings.wbKelvin, settings.wbTint, settings.manualFocusOn,
+                settings.focusDiopters, settings.peaking);
+        ui.setShutterUnit(settings.shutterAngleView);
+        ui.setMonitoring(settings.peaking, settings.zebra, settings.clipping);
+        ui.setMonitoringThresholds(settings.zebraIre, settings.clipIre);
         int w = setup != null ? setup.outW : settings.size()[0], h = setup != null ? setup.outH : settings.size()[1];
         int fps = setup != null ? setup.fps : settings.fpsValue();
         ui.setFormat(resLabel(h), fps, w, h);
@@ -424,9 +487,31 @@ public class MainActivity extends Activity {
                 engine.setFlicker(settings.flicker == 1 ? 60 : 50);
                 break;
             case "manual":
+                settings.syncLegacyControls();
                 applySettingsToPipeline();
-                engine.refreshRequest();
+                if (engine != null) engine.refreshRequest();
                 break;
+            case "iso":
+            case "shutter":
+            case "manualExposure":
+            case "wb":
+            case "wbKelvin":
+            case "wbTint":
+            case "focus":
+            case "manualFocus":
+                settings.syncLegacyControls();
+                applySettingsToPipeline();
+                if (engine != null) engine.refreshRequest();
+                break;
+            case "peaking":
+            case "zebra":
+            case "clipping":
+            case "zebraIre":
+            case "clipIre":
+                applyMonitoringToEngine();
+                break;
+            case "shutterAngleView":
+                break;   // UI preference only
             case "live":
                 engine.setRawPreview(settings.live);
                 break;
@@ -438,6 +523,9 @@ public class MainActivity extends Activity {
                 break;
             case "audioSource":
                 Engine.setAudioSource(settings.audioSource);
+                break;
+            case "audioGain":
+                AudioEncoder.setGainDb(settings.audioGainDb());
                 break;
             case "grid":
             case "histogram":
@@ -472,6 +560,7 @@ public class MainActivity extends Activity {
             applySettingsToPipeline();
             engine = new Engine(this);
             engine.setListener(engineListener);
+            applyMonitoringToEngine();
             engine.setPreviewPadding(padL, padR, padB);
             int fmt = Engine.eightBit ? PixelFormat.RGBA_8888 : PixelFormat.RGBA_1010102;
             view.getHolder().setFormat(fmt);   // a format change re-delivers surfaceChanged
@@ -590,46 +679,195 @@ public class MainActivity extends Activity {
         @Override
         public void onLens(String id) {
             if (engine == null || engine.isRecording()) return;
-            settings.camera = id;
-            for (DeviceSetup.Lens l : lenses) {
-                if (l.id.equals(id)) {
-                    lensLabel = l.name + " · " + l.label();
-                    settings.zoom = l.zoom;
-                    ui.setZoom(l.zoom);
-                }
+            Log.i("PROCAM", "lens request: " + id + " (current " + settings.camera
+                    + ", engine " + engine.currentCameraId() + ")");
+            ui.setSwitching("Switching lens");
+            if (!engine.switchLens(id)) {
+                ui.setSwitching(null);
+                ui.showHud("Lens unavailable");
             }
-            restartPipeline();
         }
 
         @Override
         public void onZoom(float ratio) {
             settings.zoom = ratio;
             float apply = ratio;
-            if (!engine.isRecording()) {
-                // Lock onto a lens stop within a small tolerance. The exact stop matters: the
-                // HAL selects the 2.6x telephoto at 2.6x, not at 2.6004x from the spring.
-                for (DeviceSetup.Lens lensDef : lenses) {
-                    if (Math.abs(ratio - lensDef.zoom) >= 0.02f) continue;
-                    boolean changed = !lensDef.id.equals(settings.camera);
-                    boolean otherCamera = changed && !sameLensCamera(settings.camera, lensDef.id);
-                    settings.camera = lensDef.id;
-                    settings.zoom = lensDef.zoom;
-                    apply = lensDef.zoom;
-                    if (changed) {
-                        lensLabel = lensDef.name + " \u00B7 " + lensDef.label();
-                        ui.setLenses(lenses, lensDef.id);
-                    }
-                    if (otherCamera) {
-                        engine.setZoom(apply);
-                        restartPipeline();
-                        return;
-                    }
-                    break;
+            if (engine != null && engine.isRecording()) {
+                // Keep the take on one camera; digital/optical ratio changes still apply, but
+                // the saved lens id must not drift while the pipeline is locked.
+                engine.setZoom(apply);
+                ui.removeCallbacks(saveZoom);
+                ui.postDelayed(saveZoom, 700);
+                return;
+            }
+            // The logical camera switches optics by zoom ratio. Follow it in the UI as soon as
+            // the slider crosses each lens, instead of waiting for a separate camera restart.
+            DeviceSetup.Lens target = targetLens(ratio);
+            if (target != null && !target.id.equals(settings.camera)) {
+                boolean sameBase = sameLensCamera(settings.camera, target.id);
+                settings.camera = target.id;
+                lensLabel = target.name + " \u00B7 " + target.label();
+                ui.setLenses(lenses, target.id);
+                if (!sameBase && engine != null && !engine.isRecording()) {
+                    Log.i("PROCAM", "zoom " + ratio + " -> lens " + target.id);
+                    ui.setSwitching("Switching lens");
+                    engine.switchLens(target.id);
+                } else if (engine != null) {
+                    engine.setOpticalLens(target.id);
                 }
             }
-            engine.setZoom(apply);
+            if (engine != null) {
+                engine.setZoom(apply);
+                Log.i("PROCAM", "zoom result: request " + ratio + " -> " + engine.zoomRatio()
+                        + " (" + engine.zoomMin() + ".." + engine.zoomMax() + ")");
+            }
             ui.removeCallbacks(saveZoom);
             ui.postDelayed(saveZoom, 700);
+        }
+
+        /** Closest physical lens for a zoom ratio, using the optical stops. */
+        private DeviceSetup.Lens targetLens(float ratio) {
+            DeviceSetup.Lens wide = null, ultra = null, tele = null;
+            for (DeviceSetup.Lens lens : lenses) {
+                if (lens.front) continue;
+                if (Math.abs(lens.zoom - 1f) < 0.1f) wide = lens;
+                if (ultra == null || lens.zoom < ultra.zoom) ultra = lens;
+                if (lens.zoom >= 2.5f && (tele == null || lens.zoom < tele.zoom)) tele = lens;
+            }
+            if (ratio >= 2.6f && tele != null) return tele;
+            if (ratio < 0.9f && ultra != null && ultra.zoom < 0.9f) return ultra;
+            return wide;
+        }
+
+        @Override
+        public void onManualExposure(boolean on) {
+            if (on && setup != null && !setup.manualSensor) {
+                ui.showHud("Manual exposure unsupported");
+                return;
+            }
+            settings.syncLegacyControls();
+            settings.manualExposure = on;
+            settings.manualIsoOn = on || settings.manualIsoOn;
+            settings.manualShutterOn = on || settings.manualShutterOn;
+            if (!on) {
+                settings.manualIsoOn = false;
+                settings.manualShutterOn = false;
+            }
+            settings.save();
+            if (engine != null) engine.setManualExposure(on);
+            reflectSettingsInUi();
+            ui.showHud(on ? "Manual Exposure" : "Auto Exposure");
+        }
+
+        @Override
+        public void onWhiteBalanceAuto(boolean auto) {
+            settings.syncLegacyControls();
+            settings.manualWb = !auto;
+            settings.save();
+            if (engine != null) engine.setManualWhiteBalanceEnabled(!auto);
+            reflectSettingsInUi();
+            ui.showHud(auto ? "Auto White Balance" : "Manual White Balance");
+        }
+
+        @Override
+        public void onManualIso(float iso) {
+            if (setup != null && !setup.manualSensor) {
+                ui.showHud("Manual exposure unsupported");
+                return;
+            }
+            int v = Math.max(1, Math.round(iso));
+            settings.syncLegacyControls();
+            settings.manualExposure = true;
+            settings.manualIsoOn = true;
+            settings.setIsoValue(v);
+            settings.save();
+            if (engine != null) engine.setManualIso(v);
+            Log.i("PROCAM", "manual ISO request " + v);
+        }
+
+        @Override
+        public void onManualShutterNs(long ns) {
+            if (setup != null && !setup.manualSensor) {
+                ui.showHud("Manual exposure unsupported");
+                return;
+            }
+            settings.syncLegacyControls();
+            settings.manualExposure = true;
+            settings.manualShutterOn = true;
+            settings.setShutterNs(ns);
+            settings.save();
+            if (engine != null) engine.setManualShutterNs(ns);
+            Log.i("PROCAM", "manual shutter request " + ns + "ns");
+        }
+
+        @Override
+        public void onManualKelvin(int kelvin) {
+            settings.syncLegacyControls();
+            settings.manualWb = true;
+            settings.setWhiteBalance(kelvin, settings.wbTint);
+            settings.save();
+            if (engine != null) engine.setManualWhiteBalance(settings.wbKelvin, settings.wbTint);
+            Log.i("PROCAM", "manual WB request " + settings.wbKelvin + "K tint " + settings.wbTint);
+        }
+
+        @Override
+        public void onManualTint(int tint) {
+            settings.syncLegacyControls();
+            settings.manualWb = true;
+            settings.wbTint = Settings.clampTint(tint);
+            settings.save();
+            if (engine != null) engine.setManualWhiteBalance(settings.wbKelvin, settings.wbTint);
+            Log.i("PROCAM", "manual WB tint request " + settings.wbTint);
+        }
+
+        @Override
+        public void onManualFocus(float diopters, boolean manual) {
+            if (manual && setup != null && !setup.manualFocus) {
+                ui.showHud("Fixed focus lens");
+                return;
+            }
+            settings.manualFocusOn = manual;
+            if (manual) settings.setFocusDiopters(diopters);
+            settings.save();
+            if (engine != null) {
+                if (manual) engine.setManualFocus(settings.focusDiopters);
+                else engine.setManualFocusAuto();
+            }
+            Log.i("PROCAM", "manual focus " + (manual
+                    ? String.format(java.util.Locale.US, "%.3f D", settings.focusDiopters)
+                    : "AF"));
+        }
+
+        @Override
+        public void onShutterAngleView(boolean angle) {
+            settings.shutterAngleView = angle;
+            settings.shutterAngleMode = angle;
+            if (angle) settings.shutterAngle = settings.shutterAngle(settings.fpsValue());
+            settings.save();
+        }
+
+        @Override
+        public void onPeaking(boolean on) {
+            settings.peaking = on;
+            settings.save();
+            applyMonitoringToEngine();
+            ui.setMonitoring(settings.peaking, settings.zebra, settings.clipping);
+            ui.setPeaking(on);
+            ui.showHud(on ? "Focus Peaking On" : "Focus Peaking Off");
+        }
+
+        @Override
+        public void onToggleAeLock() {
+            if (engine == null) return;
+            engine.setAeAfLock(!engine.isAeAfLocked());
+            Log.i("PROCAM", "AE lock " + engine.isAeAfLocked());
+        }
+
+        @Override
+        public void onToggleAfLock() {
+            if (engine == null) return;
+            engine.setAeAfLock(!engine.isAeAfLocked());
+            Log.i("PROCAM", "AF lock " + engine.isAeAfLocked());
         }
 
         @Override
@@ -641,6 +879,32 @@ public class MainActivity extends Activity {
         }
     };
 
+    private void updateLensSelection(String id) {
+        for (DeviceSetup.Lens l : lenses) {
+            if (!l.id.equals(id)) continue;
+            settings.camera = l.id;
+            if (l.zoom > 0) settings.zoom = l.zoom;
+            if (engine != null) {
+                engine.setOpticalLens(l.id);
+                float applied = engine.zoomRatio();
+                if (applied > 0) settings.zoom = applied;
+            }
+            settings.save();
+            lensLabel = l.name + " \u00B7 " + l.label();
+            ui.setLenses(lenses, l.id);
+            ui.setZoom(settings.zoom);
+            Log.i("PROCAM", "lens result: selected " + l.id + " (" + lensLabel + ") zoom " + settings.zoom);
+            return;
+        }
+        Log.w("PROCAM", "lens result: " + id + " not in the selectable lens list");
+    }
+
+    private String lensName(String id) {
+        for (DeviceSetup.Lens l : lenses)
+            if (l.id.equals(id)) return l.name + " " + l.label();
+        return id;
+    }
+
     private static int nextSupported(int cur, boolean[] ok) {
         int n = ok == null ? 1 : ok.length;
         for (int k = 1; k <= n; k++) {
@@ -651,18 +915,28 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Virtual lens ids ("0@257") share the logical camera before '@'; switching between them
-     * needs no pipeline restart. An empty saved id means auto: virtual stops all resolve to the
-     * same logical camera, while a bare physical id still needs the camera opened.
+     * True when both lens ids are served by the same physical camera set, so switching between
+     * them is just a zoom ratio (the HAL picks the optical lens) and does not need a restart.
+     * Virtual ids ("0@257") share the public logical camera by string, hidden logical ids
+     * (Xiaomi camera 5) by their physical camera set.
      */
-    private static boolean sameLensCamera(String a, String b) {
+    private boolean sameLensCamera(String a, String b) {
         if (b == null || b.isEmpty()) return true;
-        boolean bVirtual = b.indexOf('@') > 0;
-        if (a == null || a.isEmpty()) return bVirtual;
-        int ai = a.indexOf('@'), bi = b.indexOf('@');
-        String ab = ai > 0 ? a.substring(0, ai) : a;
-        String bb = bi > 0 ? b.substring(0, bi) : b;
-        return ab.equals(bb);
+        String ab = DeviceSetup.baseCameraId(a);
+        String bb = DeviceSetup.baseCameraId(b);
+        if (bb == null || bb.isEmpty()) return true;
+        if (ab == null || ab.isEmpty()) return b != null && b.indexOf('@') > 0;
+        if (ab.equals(bb)) return true;
+        try {
+            android.hardware.camera2.CameraManager cm =
+                    getSystemService(android.hardware.camera2.CameraManager.class);
+            if (cm == null) return false;
+            java.util.Set<String> pa = cm.getCameraCharacteristics(ab).getPhysicalCameraIds();
+            java.util.Set<String> pb = cm.getCameraCharacteristics(bb).getPhysicalCameraIds();
+            return !pa.isEmpty() && pa.equals(pb);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     // ------------------------------------------------------------------ gallery
@@ -711,6 +985,7 @@ public class MainActivity extends Activity {
     }
 
     private void openCamera(Engine engine) {
+        applyMonitoringToEngine();
         // Tuning / test overrides (adb launch extras): --ez fp16 true, --ez ispmin true,
         // --ei pevery N, --ez eis false, --ef zoom 1.1, --ef sigma 0.35, --ef lookahead 0.5, ...
         Engine.fp16 = getIntent().getBooleanExtra("fp16", Engine.fp16);
@@ -772,6 +1047,7 @@ public class MainActivity extends Activity {
     private android.os.PowerManager.OnThermalStatusChangedListener thermalListener;
     private final Runnable saveZoom = () -> settings.save();
     private int storageMinutes = -1;
+    private float lastFocusDiopters = -1f;
 
     /** Gravity -> horizon angle on screen, for the level shown with the grid. */
     private final android.hardware.SensorEventListener level = new android.hardware.SensorEventListener() {

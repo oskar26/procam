@@ -27,6 +27,8 @@ final class Muxer {
     }
 
     private final MediaMuxer muxer;
+    /** Clockwise display rotation written into the MP4 so portrait clips play upright. */
+    static volatile int orientationHint = 0;
     private final String path;
     private final Runnable onDone;   // called once the file is complete
     private int videoTrack = -1, audioTrack = -1;
@@ -37,6 +39,7 @@ final class Muxer {
         this.path = path;
         this.onDone = null;
         muxer = new MediaMuxer(path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        if (orientationHint != 0) muxer.setOrientationHint(orientationHint);
     }
 
     /** Writes into a MediaStore file (gallery-visible); onDone publishes it. */
@@ -44,6 +47,7 @@ final class Muxer {
         this.path = label;
         this.onDone = onDone;
         muxer = new MediaMuxer(fd, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        if (orientationHint != 0) muxer.setOrientationHint(orientationHint);
     }
 
     synchronized void addTrack(boolean video, MediaFormat format) {

@@ -1,6 +1,9 @@
 package dev.procam.proto;
 
 import android.Manifest;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.ClipData;
@@ -31,12 +34,14 @@ import android.view.GestureDetector;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.AbsListView;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
@@ -69,8 +74,9 @@ import java.util.concurrent.Executors;
  *
  * <p>Discovery runs off the UI thread over every external MediaStore volume and includes only
  * finished, readable, non-trashed files. Thumbnails are decoded off the UI thread into a small
- * LRU cache. The player is an in-place VideoView with custom, auto-hiding controls. All icons
- * and surfaces are drawn in the same visual language as the camera UI.</p>
+ * LRU cache. The player is an immersive, auto-hiding GL surface with pinch/double-tap zoom;
+ * the Apple Log LUT continues to be applied inside the same GL renderer. All icons and
+ * surfaces are drawn in the same visual language as the camera UI.</p>
  */
 public class GalleryActivity extends Activity {
     private static final String TAG = "PROCAM";
@@ -85,6 +91,9 @@ public class GalleryActivity extends Activity {
     private static final int MAX_READABILITY_PROBES = 120;
     private static final int PREPARE_TIMEOUT_MS = 15000;
     private static final int CONTROLS_TIMEOUT_MS = 3000;
+    private static final float MIN_PREVIEW_ZOOM = 1f;
+    private static final float MAX_PREVIEW_ZOOM = 5f;
+    private static final float DOUBLE_TAP_PREVIEW_ZOOM = 2.5f;
 
     private static final String STATE_VIEW = "gallery.view";
     private static final String STATE_SORT = "gallery.sort";
@@ -134,6 +143,7 @@ public class GalleryActivity extends Activity {
     private GalleryIconButton refreshButton;
 
     private int insetLeft, insetTop, insetRight, insetBottom;
+    private int gestureBottom;
     private int loadGeneration;
     private int viewMode = VIEW_GRID;
     private int sortMode = SORT_NEWEST;
@@ -154,7 +164,7 @@ public class GalleryActivity extends Activity {
 
     // player
     private FrameLayout playerRoot;
-    private GalleryAspectLayout playerStage;
+    private FrameLayout playerStage;
     private View playerTap;
     private FrameLayout playerControls;
     private LinearLayout playerTopBar;
@@ -170,6 +180,19 @@ public class GalleryActivity extends Activity {
     private FrameLayout playerError;
     private View playerErrorCard;
     private GestureDetector playerGestures;
+    private ScaleGestureDetector playerScaleGestures;
+    private ValueAnimator previewZoomAnimator;
+    private float previewZoom = 1f;
+    private float previewPanX;
+    private float previewPanY;
+    private float previewBaseW = 1f;
+    private float previewBaseH = 1f;
+    private float lastPinchFocusX;
+    private float lastPinchFocusY;
+    private boolean pinchFocusValid;
+    private boolean immersiveActive;
+    private int savedSystemBarsBehavior;
+    private int savedSystemBarsAppearance;
     private VideoItem currentItem;
     private boolean controlsVisible = true;
     private boolean scrubbing;
@@ -207,7 +230,8 @@ public class GalleryActivity extends Activity {
     };
 
     private final Runnable hideControls = () -> {
-        if (playerOpen && videoView != null && videoView.isPlaying() && !scrubbing) {
+        if (playerOpen && videoView != null && videoView.isPlaying() && !scrubbing
+                && !isPreviewZoomed()) {
             setControlsVisible(false);
         }
     };
@@ -332,6 +356,7 @@ public class GalleryActivity extends Activity {
             insetTop = Math.max(bars.top, cut.top);
             insetRight = Math.max(bars.right, cut.right);
             insetBottom = Math.max(bars.bottom, cut.bottom);
+            gestureBottom = insets.getInsets(WindowInsets.Type.systemGestures()).bottom;
             applyInsets();
             return insets;
         });
@@ -361,9 +386,12 @@ public class GalleryActivity extends Activity {
         startObserving();
         if (!playerOpen) {
             loadVideos(videos.isEmpty());
-        } else if (!playerPrepared && playerError == null) {
-            ui.removeCallbacks(prepareTimeout);
-            ui.postDelayed(prepareTimeout, PREPARE_TIMEOUT_MS);
+        } else {
+            enterPlayerFullscreen();
+            if (!playerPrepared && playerError == null) {
+                ui.removeCallbacks(prepareTimeout);
+                ui.postDelayed(prepareTimeout, PREPARE_TIMEOUT_MS);
+            }
         }
     }
 
@@ -388,6 +416,14 @@ public class GalleryActivity extends Activity {
             updateProgressNow();
             setControlsVisible(true);
         }
+        exitPlayerFullscreen();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // Immersive sticky is implicit: reclaim the bars whenever the player regains focus.
+        if (hasFocus && playerOpen) enterPlayerFullscreen();
     }
 
     @Override
@@ -430,6 +466,8 @@ public class GalleryActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        cancelPreviewZoomAnimation();
+        exitPlayerFullscreen();
         ui.removeCallbacksAndMessages(null);
         stopObserving();
         thumbPool.shutdownNow();
@@ -1180,10 +1218,12 @@ public class GalleryActivity extends Activity {
                     GalleryStyle.dp(this, 16));
         }
         if (playerBottomBar != null) {
+            // While immersive the system-bar inset is zero, so keep the controls clear of the
+            // gesture area with the system-gesture inset instead.
             playerBottomBar.setPadding(GalleryStyle.dp(this, 16) + insetLeft,
                     GalleryStyle.dp(this, 12),
                     GalleryStyle.dp(this, 16) + insetRight,
-                    GalleryStyle.dp(this, 12) + insetBottom);
+                    GalleryStyle.dp(this, 12) + Math.max(insetBottom, gestureBottom));
         }
         if (sheetCard != null) {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sheetCard.getLayoutParams();
@@ -1977,9 +2017,9 @@ public class GalleryActivity extends Activity {
         scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
         scroll.addView(details, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        int maxHeight = Math.round(getResources().getDisplayMetrics().heightPixels * 0.60f);
+        // Let the detail list take the free space and keep the action buttons on screen.
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, maxHeight);
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         scrollLp.topMargin = GalleryStyle.dp(this, 10);
         card.addView(scroll, scrollLp);
 
@@ -2031,7 +2071,8 @@ public class GalleryActivity extends Activity {
         buttons.addView(open, openLp);
 
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
-                sheetWidth(true), ViewGroup.LayoutParams.WRAP_CONTENT,
+                sheetWidth(true),
+                Math.round(getResources().getDisplayMetrics().heightPixels * 0.82f),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         cardLp.bottomMargin = GalleryStyle.dp(this, 12) + insetBottom;
         scrim.addView(card, cardLp);
@@ -2490,8 +2531,10 @@ public class GalleryActivity extends Activity {
         playerPrepared = false;
         controlsVisible = true;
         scrubbing = false;
+        resetPreviewZoom();
         galleryPage.setVisibility(View.INVISIBLE);
         buildPlayer(item);
+        enterPlayerFullscreen();
         ui.removeCallbacks(prepareTimeout);
         ui.postDelayed(prepareTimeout, PREPARE_TIMEOUT_MS);
         try {
@@ -2511,7 +2554,10 @@ public class GalleryActivity extends Activity {
         playerRoot.setBackgroundColor(GalleryStyle.BG);
         root.addView(playerRoot, match());
 
-        playerStage = new GalleryAspectLayout(this);
+        // The video surface fills the whole window (edge to edge, below the transient system
+        // bars); the GL renderer inside LutVideoView aspect-fits and applies preview zoom, so
+        // the SurfaceView itself never has to be transformed.
+        playerStage = new FrameLayout(this);
         playerRoot.addView(playerStage, match());
 
         // Critical: a background on VideoView fills the hole its SurfaceView punches in the
@@ -2520,6 +2566,11 @@ public class GalleryActivity extends Activity {
         videoView.setBackground(null);
         videoView.setLutEnabled("Apple Log".equals(logProfileOf(item)));
         playerStage.addView(videoView, match());
+        videoView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l == or - ol && b - t == ob - ot) return;
+            clampPreviewPan();
+            applyPreviewZoom();
+        });
 
         playerTap = new View(this);
         playerTap.setBackground(null);
@@ -2533,20 +2584,74 @@ public class GalleryActivity extends Activity {
 
             @Override
             public boolean onSingleTapConfirmed(MotionEvent e) {
+                if (playerScaleGestures != null && playerScaleGestures.isInProgress()) return true;
                 toggleControls();
                 return true;
             }
 
             @Override
             public boolean onDoubleTap(MotionEvent e) {
-                if (playerRoot != null) {
-                    playerRoot.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                }
-                togglePlayback(true);
+                if (playerScaleGestures != null && playerScaleGestures.isInProgress()) return true;
+                togglePreviewZoom(e.getX(), e.getY());
+                return true;
+            }
+
+            @Override
+            public boolean onScroll(MotionEvent e1, MotionEvent e2,
+                                    float distanceX, float distanceY) {
+                if (previewZoom <= MIN_PREVIEW_ZOOM + 0.001f) return false;
+                if (playerScaleGestures != null && playerScaleGestures.isInProgress()) return false;
+                panPreviewBy(-distanceX, -distanceY);
                 return true;
             }
         });
-        playerTap.setOnTouchListener((v, event) -> playerGestures.onTouchEvent(event));
+        playerScaleGestures = new ScaleGestureDetector(this,
+                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    @Override
+                    public boolean onScaleBegin(ScaleGestureDetector detector) {
+                        cancelPreviewZoomAnimation();
+                        ui.removeCallbacks(hideControls);
+                        lastPinchFocusX = detector.getFocusX();
+                        lastPinchFocusY = detector.getFocusY();
+                        pinchFocusValid = true;
+                        return true;
+                    }
+
+                    @Override
+                    public boolean onScale(ScaleGestureDetector detector) {
+                        float focusX = detector.getFocusX();
+                        float focusY = detector.getFocusY();
+                        if (pinchFocusValid) {
+                            // Two-finger drag: keep the content under the moving pinch focus.
+                            float dx = focusX - lastPinchFocusX;
+                            float dy = focusY - lastPinchFocusY;
+                            if (Math.abs(dx) > 0.01f || Math.abs(dy) > 0.01f) {
+                                panPreviewBy(dx, dy);
+                            }
+                        }
+                        lastPinchFocusX = focusX;
+                        lastPinchFocusY = focusY;
+                        zoomPreviewBy(detector.getScaleFactor(), focusX, focusY);
+                        return true;
+                    }
+
+                    @Override
+                    public void onScaleEnd(ScaleGestureDetector detector) {
+                        pinchFocusValid = false;
+                        clampPreviewPan();
+                        applyPreviewZoom();
+                        if (controlsVisible) scheduleHide();
+                    }
+                });
+        playerScaleGestures.setQuickScaleEnabled(false);
+        playerTap.setOnTouchListener((v, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                cancelPreviewZoomAnimation();
+            }
+            if (playerScaleGestures != null) playerScaleGestures.onTouchEvent(event);
+            if (playerGestures != null) playerGestures.onTouchEvent(event);
+            return true;
+        });
         playerRoot.addView(playerTap, match());
 
         playerFlash = new GalleryPlayButton(this);
@@ -2698,10 +2803,8 @@ public class GalleryActivity extends Activity {
         if (!playerOpen || videoView == null || playerError != null) return;
         playerPrepared = true;
         ui.removeCallbacks(prepareTimeout);
-        int w = mp.getVideoWidth(), h = mp.getVideoHeight();
-        if (w > 0 && h > 0 && playerStage != null) {
-            playerStage.setAspect((float) w / (float) h);
-        }
+        clampPreviewPan();
+        applyPreviewZoom();
         int duration = Math.max(0, mp.getDuration());
         if (duration <= 0 && currentItem != null) {
             duration = (int) Math.min(Integer.MAX_VALUE, Math.max(0L, currentItem.durationMs));
@@ -2853,6 +2956,196 @@ public class GalleryActivity extends Activity {
         playerErrorCard = card;
     }
 
+    // ------------------------------------------------------------------ preview zoom
+
+    private void resetPreviewZoom() {
+        cancelPreviewZoomAnimation();
+        pinchFocusValid = false;
+        previewZoom = MIN_PREVIEW_ZOOM;
+        previewPanX = 0f;
+        previewPanY = 0f;
+        if (videoView != null) videoView.resetDisplayTransform();
+    }
+
+    private void togglePreviewZoom(float focusX, float focusY) {
+        if (!playerOpen || videoView == null) return;
+        if (!controlsVisible) setControlsVisible(true);
+        if (playerRoot != null) {
+            playerRoot.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        }
+        float target = previewZoom > MIN_PREVIEW_ZOOM + 0.05f
+                ? MIN_PREVIEW_ZOOM : DOUBLE_TAP_PREVIEW_ZOOM;
+        animatePreviewZoom(target, focusX, focusY);
+        if (controlsVisible) scheduleHide();
+    }
+
+    private void zoomPreviewBy(float factor, float focusX, float focusY) {
+        if (!playerOpen || videoView == null || !Float.isFinite(factor)) return;
+        float target = clampFloat(previewZoom * factor, MIN_PREVIEW_ZOOM, MAX_PREVIEW_ZOOM);
+        float old = previewZoom;
+        float ratio = target / old;
+        if (Math.abs(ratio - 1f) < 0.0001f) return;
+        if (!controlsVisible) setControlsVisible(true);
+        float w = Math.max(1f, videoView.getWidth());
+        float h = Math.max(1f, videoView.getHeight());
+        float cx = w * 0.5f + previewPanX;
+        float cy = h * 0.5f + previewPanY;
+        previewPanX = focusX - (focusX - cx) * ratio - w * 0.5f;
+        previewPanY = focusY - (focusY - cy) * ratio - h * 0.5f;
+        previewZoom = target;
+        clampPreviewPan();
+        applyPreviewZoom();
+    }
+
+    private void panPreviewBy(float dx, float dy) {
+        if (!playerOpen || videoView == null) return;
+        previewPanX += dx;
+        previewPanY += dy;
+        clampPreviewPan();
+        applyPreviewZoom();
+    }
+
+    private void animatePreviewZoom(final float targetZoom, float focusX, float focusY) {
+        if (!playerOpen || videoView == null) return;
+        cancelPreviewZoomAnimation();
+        final float startZoom = previewZoom;
+        final float startPanX = previewPanX;
+        final float startPanY = previewPanY;
+        float w = Math.max(1f, videoView.getWidth());
+        float h = Math.max(1f, videoView.getHeight());
+        float ratio = targetZoom / Math.max(0.0001f, startZoom);
+        float cx = w * 0.5f + startPanX;
+        float cy = h * 0.5f + startPanY;
+        updatePreviewBaseSize();
+        float maxX = Math.max(0f, (previewBaseW * targetZoom - w) * 0.5f);
+        float maxY = Math.max(0f, (previewBaseH * targetZoom - h) * 0.5f);
+        final float endPanX = clampFloat(
+                focusX - (focusX - cx) * ratio - w * 0.5f, -maxX, maxX);
+        final float endPanY = clampFloat(
+                focusY - (focusY - cy) * ratio - h * 0.5f, -maxY, maxY);
+
+        ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(300L);
+        animator.setInterpolator(new DecelerateInterpolator(1.7f));
+        animator.addUpdateListener(a -> {
+            if (!playerOpen || videoView == null) return;
+            float t = (float) a.getAnimatedValue();
+            previewZoom = startZoom + (targetZoom - startZoom) * t;
+            float frameMaxX = Math.max(0f, (previewBaseW * previewZoom - w) * 0.5f);
+            float frameMaxY = Math.max(0f, (previewBaseH * previewZoom - h) * 0.5f);
+            previewPanX = clampFloat(
+                    startPanX + (endPanX - startPanX) * t, -frameMaxX, frameMaxX);
+            previewPanY = clampFloat(
+                    startPanY + (endPanY - startPanY) * t, -frameMaxY, frameMaxY);
+            applyPreviewZoom();
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (previewZoomAnimator == animation) previewZoomAnimator = null;
+                if (playerOpen && controlsVisible) scheduleHide();
+            }
+        });
+        previewZoomAnimator = animator;
+        animator.start();
+    }
+
+    private void cancelPreviewZoomAnimation() {
+        if (previewZoomAnimator != null) {
+            previewZoomAnimator.cancel();
+            previewZoomAnimator = null;
+        }
+    }
+
+    private void applyPreviewZoom() {
+        if (videoView == null) return;
+        videoView.setDisplayTransform(previewZoom, previewPanX, previewPanY);
+    }
+
+    /** Fits the video into the full-screen surface, matching LutVideoView's GL aspect fit. */
+    private void updatePreviewBaseSize() {
+        float viewW = Math.max(1f, videoView != null ? videoView.getWidth() : 1f);
+        float viewH = Math.max(1f, videoView != null ? videoView.getHeight() : 1f);
+        float aspect = viewW / viewH;
+        if (videoView != null) {
+            int vw = videoView.getVideoWidth();
+            int vh = videoView.getVideoHeight();
+            if (vw > 0 && vh > 0) aspect = (float) vw / (float) vh;
+        }
+        if (viewW / viewH > aspect) {
+            previewBaseH = viewH;
+            previewBaseW = viewH * aspect;
+        } else {
+            previewBaseW = viewW;
+            previewBaseH = viewW / aspect;
+        }
+    }
+
+    private void clampPreviewPan() {
+        if (videoView == null) {
+            previewPanX = 0f;
+            previewPanY = 0f;
+            return;
+        }
+        updatePreviewBaseSize();
+        float viewW = Math.max(1f, videoView.getWidth());
+        float viewH = Math.max(1f, videoView.getHeight());
+        float maxX = Math.max(0f, (previewBaseW * previewZoom - viewW) * 0.5f);
+        float maxY = Math.max(0f, (previewBaseH * previewZoom - viewH) * 0.5f);
+        previewPanX = clampFloat(previewPanX, -maxX, maxX);
+        previewPanY = clampFloat(previewPanY, -maxY, maxY);
+    }
+
+    // ------------------------------------------------------------------ immersive fullscreen
+
+    private void enterPlayerFullscreen() {
+        Window window = getWindow();
+        WindowInsetsController controller = window.getInsetsController();
+        if (!immersiveActive) {
+            if (controller != null) {
+                savedSystemBarsBehavior = controller.getSystemBarsBehavior();
+                savedSystemBarsAppearance = controller.getSystemBarsAppearance();
+            }
+            immersiveActive = true;
+            // Edge-to-edge black player; the gallery chrome is not visible behind it.
+            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            window.setStatusBarColor(Color.BLACK);
+            window.setNavigationBarColor(Color.BLACK);
+            WindowManager.LayoutParams lp = window.getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            window.setAttributes(lp);
+        }
+        if (controller != null) {
+            controller.setSystemBarsBehavior(
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(WindowInsets.Type.systemBars());
+        }
+        if (root != null) root.requestApplyInsets();
+    }
+
+    private void exitPlayerFullscreen() {
+        if (!immersiveActive) return;
+        immersiveActive = false;
+        Window window = getWindow();
+        window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        window.setStatusBarColor(Color.TRANSPARENT);
+        window.setNavigationBarColor(GalleryStyle.BG);
+        WindowManager.LayoutParams lp = window.getAttributes();
+        lp.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        window.setAttributes(lp);
+        WindowInsetsController controller = window.getInsetsController();
+        if (controller != null) {
+            controller.show(WindowInsets.Type.systemBars());
+            controller.setSystemBarsBehavior(savedSystemBarsBehavior);
+            controller.setSystemBarsAppearance(savedSystemBarsAppearance,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+        }
+        if (root != null) root.requestApplyInsets();
+    }
+
     private void togglePlayback(boolean fromGesture) {
         if (!playerOpen || videoView == null) return;
         try {
@@ -2913,6 +3206,9 @@ public class GalleryActivity extends Activity {
             playerControls.animate().alpha(1f).setDuration(240).start();
             if (videoView != null && videoView.isPlaying() && !scrubbing) scheduleHide();
         } else {
+            // Zoom is only meaningful while the controls are reachable; never restore a stale
+            // zoomed view when they come back.
+            resetPreviewZoom();
             playerControls.animate().alpha(0f).setDuration(240).withEndAction(() -> {
                 if (!controlsVisible && playerControls != null) {
                     playerControls.setVisibility(View.INVISIBLE);
@@ -2923,9 +3219,14 @@ public class GalleryActivity extends Activity {
 
     private void scheduleHide() {
         ui.removeCallbacks(hideControls);
-        if (playerOpen && videoView != null && videoView.isPlaying() && !scrubbing) {
+        if (playerOpen && videoView != null && videoView.isPlaying() && !scrubbing
+                && !isPreviewZoomed()) {
             ui.postDelayed(hideControls, CONTROLS_TIMEOUT_MS);
         }
+    }
+
+    private boolean isPreviewZoomed() {
+        return previewZoom > MIN_PREVIEW_ZOOM + 0.01f;
     }
 
     private void flashPlayState() {
@@ -2971,6 +3272,8 @@ public class GalleryActivity extends Activity {
         ui.removeCallbacks(ticker);
         ui.removeCallbacks(flashHide);
         ui.removeCallbacks(prepareTimeout);
+        resetPreviewZoom();
+        exitPlayerFullscreen();
         updateKeepScreenOn();
         if (videoView != null) {
             try {
@@ -3000,6 +3303,11 @@ public class GalleryActivity extends Activity {
         playerError = null;
         playerErrorCard = null;
         playerGestures = null;
+        playerScaleGestures = null;
+        cancelPreviewZoomAnimation();
+        previewZoom = MIN_PREVIEW_ZOOM;
+        previewPanX = 0f;
+        previewPanY = 0f;
         currentItem = null;
         scrubbing = false;
         playIntent = false;
@@ -3044,5 +3352,9 @@ public class GalleryActivity extends Activity {
     private FrameLayout.LayoutParams match() {
         return new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+    }
+
+    private static float clampFloat(float value, float min, float max) {
+        return value < min ? min : (value > max ? max : value);
     }
 }

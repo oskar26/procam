@@ -73,17 +73,71 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
         /** The bars' sizes: the picture is drawn in the space they leave. */
         void onPadding(int left, int right, int bottom);
+
+        // Optional on-camera quick-rail controls. Default no-ops keep existing hosts source
+        // compatible; implement the ones the app can actually apply.
+        /** Manual ISO from the camera quick rail. */
+        default void onManualIso(float iso) {
+        }
+
+        /** Manual exposure master switch from the quick panel. */
+        default void onManualExposure(boolean on) {
+        }
+
+        /** White balance back to AWB from the quick panel. */
+        default void onWhiteBalanceAuto(boolean auto) {
+        }
+
+        /** Manual shutter time in nanoseconds from the camera quick rail. */
+        default void onManualShutterNs(long ns) {
+        }
+
+        /** Manual white-balance colour temperature in kelvin. */
+        default void onManualKelvin(int kelvin) {
+        }
+
+        /** Manual white-balance tint, -100 (green) .. +100 (magenta). */
+        default void onManualTint(int tint) {
+        }
+
+        /** Continuous manual focus in dioptres; manual=false returns to AF. */
+        default void onManualFocus(float diopters, boolean manual) {
+        }
+
+        /** The viewfinder's shutter readout switched between angle and speed. */
+        default void onShutterAngleView(boolean angle) {
+        }
+
+        /** Focus peaking was toggled from the camera quick controls. */
+        default void onPeaking(boolean on) {
+        }
+
+        default void onToggleAeLock() {
+        }
+
+        default void onToggleAfLock() {
+        }
     }
 
-    private static final int YELLOW = 0xFFFFD60A, RED = 0xFFFF3B30, WHITE = 0xFFFFFFFF,
+    private static final int YELLOW = 0xFFFF9F0A, RED = 0xFFFF3B30, WHITE = 0xFFFFFFFF,
             GREY = 0xFF98989F, TILE = 0xFF1C1C1E, TILE_ON = 0xFF2C2C2E, BAR = 0xFF000000;
+    // Functional mini-menu gradients: ISO dark -> light, WB cold -> neutral -> warm,
+    // EV negative -> neutral -> positive, shutter / focus neutral.
+    private static final int[] GRAD_ISO = {0xFF151517, 0xFF5A5A5F, 0xFFF2F2F7};
+    private static final int[] GRAD_WB = {0xFF2F6BFF, 0xFFBFD3FF, 0xFFF4F4F2, 0xFFFFD5A1, 0xFFFF8A2A};
+    private static final int[] GRAD_EV = {0xFF4A6CFF, 0xFF2C2C2E, 0xFFFF9F0A};
+    private static final int[] GRAD_SHUTTER = {0xFF3A3A3C, 0xFF8E8E93, 0xFFE5E5EA};
+    private static final int[] GRAD_FOCUS = {0xFF4A4A4C, 0xFFB0B0B5, 0xFFF2F2F7};
 
-    private final Callbacks cb;
+    private Callbacks cb;
     private final float dp;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint value = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rf = new RectF();
+    private final RectF picRect = new RectF();
+    private final RectF statusR = new RectF();
+    private int picForW = -1, picForH = -1, picForL, picForR, picForB, picForOutW, picForOutH;
     private final Matrix thumbMatrix = new Matrix();
     private final Path path = new Path();
 
@@ -147,6 +201,63 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private long lastFrameNs;
     private boolean animating;
 
+    // Quick rail: the manual readouts in the bottom bar are direct controls. Values are
+    // dragged horizontally; AE / AF / stab are one-tap toggles.
+    private static final int Q_AE = 0, Q_AF = 1, Q_STAB = 2, Q_ISO = 3, Q_SHUTTER = 4,
+            Q_WB = 5, Q_EV = 6, Q_FOCUS = 7, QUICK_COUNT = 8;
+    private static final int QUICK_BASE = 500;
+    private final RectF[] quickSlots = new RectF[QUICK_COUNT + 1];   // + audio meter
+    private final RectF zoomBar = new RectF();
+    private boolean aeLocked, afLocked;
+    private float manualIso = 400f, quickStartValue;
+    private long manualShutterNs = 20_833_333L, quickStartNs;
+    private int manualKelvin = 5600, quickStartKelvin, quickStartTint;
+    private int manualTint;
+    private float manualFocusD;
+    private boolean manualIsoOn, manualShutterOn, manualWbOn, manualFocusOn, manualExposureOn, shutterAngleUnit;
+    private String focusText = "AF";
+    private float isoMin = 50f, isoMax = 12800f;
+    private long shutterMinNs = 1_000L, shutterMaxNs = 1_000_000_000L;
+    private float minFocusDiopters;
+    private boolean manualSensorCap, manualFocusCap, manualWbCap;
+    private boolean peakingOn, zebraOn, clippingOn;
+    private int zebraIre = 95, clippingIre = 100;
+    private Engine.PreviewAnalysis previewAnalysis;
+    private android.graphics.Bitmap monitorBitmap;
+    private int[] monitorPixels;
+    private int monitorW, monitorH, monitorVersion = -1;
+    private int quickDrag = -1;
+    private boolean quickDragging;
+    private float quickDragSpan;
+    private int quickStep = Integer.MIN_VALUE;
+    private long quickSentAt, quickHapticAt;
+    private static final int PANEL_NONE = -1;
+    private static final int PANEL_MODE = 801, PANEL_TRACK = 802, PANEL_BODY = 803;
+    private int proPanel = PANEL_NONE;
+    private boolean proDragging, proPanelTouch;
+    private final RectF proPanelRect = new RectF();
+    private final RectF proTrackRect = new RectF();
+    private final RectF proModeRect = new RectF();
+    private final Paint gradientPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Matrix gradientMatrix = new Matrix();
+    private Shader proGradient;
+    private int proGradientFor = PANEL_NONE;
+    private float proGradientWidth;
+    private float proDownX, proDownY, proStartValue;
+    private long proStartNs;
+    private int proStartKelvin, proStartTint;
+    private String proMinText = "", proMaxText = "";
+    private String isoText = "—", shutterText = "—", shutterSub = "SHUTTER", wbText = "—",
+            evText = "0.0", batteryText = "—", zoomText = "1.0×";
+    private int zoomTextTenth = -1, evTextTenth = Integer.MIN_VALUE;
+    private boolean pendingZoom;
+    private float pendingZoomRatio;
+    private final Runnable commitPendingZoom = () -> {
+        if (!pendingZoom) return;
+        pendingZoom = false;
+        if (!isSwitching()) cb.onZoom(pendingZoomRatio);
+    };
+
     // focus
     private float focusPx = -1, focusPy = -1;
     private float bias;
@@ -167,7 +278,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private final Runnable autoHide = new Runnable() {
         @Override
         public void run() {
-            if (pressed != -1 || zoomDragging || pinching || dragBias || cover.target > 0.5) {
+            if (pressed != -1 || zoomDragging || quickDragging || pinching || dragBias
+                    || proPanel != PANEL_NONE || cover.target > 0.5) {
                 postDelayed(this, 1200);
                 return;
             }
@@ -188,7 +300,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         }
     };
 
-    private static final int T_LIVE = 0, T_LOCK = 1, T_STAB = 2, T_NR = 3, T_TONE = 4,
+    private static final int T_LIVE = 0, T_LOCK = 1, T_STAB = 2, T_NR = 3, T_PEAK = 4,
             B_SHUTTER = 5, B_GALLERY = 6, B_SETTINGS = 7, B_LOOK = 8, B_RES = 9, B_FPS = 10, B_LENS = 11,
             B_MINIMAL = 12,
             ZOOM_CHIP = 300, ZOOM_SLIDER = 400, MENU_ROW = 200, PICTURE = 100;
@@ -201,6 +313,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         updateClock();
         for (int i = 0; i < press.length; i++) press[i] = new Spring(0.28, 0.55, 1);
         for (int i = 0; i < glow.length; i++) glow[i] = new Spring(0.3, 1, 0);
+        for (int i = 0; i < quickSlots.length; i++) quickSlots[i] = new RectF();
         value.setTypeface(Typeface.create(Typeface.DEFAULT, 600, false));
         value.setTextAlign(Paint.Align.CENTER);
         value.setFontFeatureSettings("tnum");
@@ -222,6 +335,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             return ins;
         });
         syncGlow(true);
+        updateQuickCache();
+        updateZoomText();
     }
 
     @Override
@@ -261,10 +376,12 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     void setLive(boolean on) { live = on; syncGlow(false); }
     void setStab(boolean on) { stab = on; syncGlow(false); }
     void setNr(boolean on) { nr = on; syncGlow(false); }
-    void setTone(boolean on) { tone = on; syncGlow(false); }
+    void setTone(boolean on) { tone = on; }
+    void setPeaking(boolean on) { peakingOn = on; syncGlow(false); }
     void setGrid(boolean on) { grid = on; invalidate(); }
     void setHistogram(boolean on) { histOn = on; invalidate(); }
     void setAudioMeter(boolean on) { audioOn = on; invalidate(); }
+
     void setLook(String l) { look = l; invalidate(); }
 
     void setLenses(java.util.List<DeviceSetup.Lens> list, String current) {
@@ -276,18 +393,27 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     void setZoomPresets(float[] presets, String[] labels, float current, float min, float max) {
         if (presets != null && presets.length > 0) {
             zoomPresets = presets;
-            zoomLabels = labels != null && labels.length == presets.length ? labels : null;
+            String[] resolved = new String[presets.length];
+            for (int k = 0; k < presets.length; k++) {
+                resolved[k] = labels != null && labels.length == presets.length && labels[k] != null
+                        ? labels[k] : formatZoom(presets[k]);
+            }
+            zoomLabels = resolved;
         }
         zoomMin = Math.max(0.1f, min);
         zoomMax = Math.max(zoomMin + 0.01f, max);
         zoom = Math.max(zoomMin, Math.min(zoomMax, current));
         zoomSlide.snap(zoomPos(zoom));
+        zoomNearPreset = nearestPreset(zoom);
+        updateZoomText();
         invalidate();
     }
 
     void setZoom(float current) {
         zoom = Math.max(zoomMin, Math.min(zoomMax, current));
         zoomSlide.snap(zoomPos(zoom));
+        zoomNearPreset = nearestPreset(zoom);
+        updateZoomText();
         invalidate();
     }
 
@@ -301,6 +427,67 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         return (float) (zoomMin * Math.pow(zoomMax / zoomMin, t));
     }
 
+    /** Current zoom, cached so the draw pass never builds a string. */
+    private void updateZoomText() {
+        int tenth = Math.round(zoom * 10);
+        if (tenth == zoomTextTenth) return;
+        zoomTextTenth = tenth;
+        zoomText = formatZoom(tenth / 10f);
+    }
+
+    private static String shutterSpeed(long ns) {
+        if (ns <= 0) return "—";
+        double sec = ns / 1e9;
+        if (sec >= 0.25) return String.format(Locale.US, "%.1f\"", sec);
+        return "1/" + Math.round(1 / sec);
+    }
+
+    private static String formatBias(float ev) {
+        return Math.abs(ev) < 0.05f ? "0.0" : String.format(Locale.US, "%+.1f", ev);
+    }
+
+    /** Dioptres -> a readable distance: infinity, centimetres below 1 m, metres above. */
+    private static String focusDistance(float diopters) {
+        if (diopters <= 0.05f) return "∞";
+        float m = 1f / diopters;
+        if (m < 1f) return Math.round(m * 100f) + "cm";
+        return String.format(Locale.US, "%.1fm", m);
+    }
+
+    /** Manual values + live readout, formatted outside the draw pass. */
+    private void updateQuickCache() {
+        Engine.Readout r = readout;
+        int iso = manualExposureOn && manualIsoOn ? Math.round(manualIso)
+                : r != null && r.iso > 0 ? r.iso : Math.round(manualIso);
+        isoText = iso > 0 ? String.valueOf(iso) : "—";
+
+        long ns = manualExposureOn && manualShutterOn ? manualShutterNs
+                : r != null && r.exposureNs > 0 ? r.exposureNs : manualShutterNs;
+        int fpsNow = r != null && r.fps > 0 ? r.fps : fps;
+        int angle = (int) Math.round(ns * 360.0 * fpsNow / 1e9);
+        if (shutterAngleUnit) {
+            shutterText = angle + "°";
+            shutterSub = shutterSpeed(ns);
+        } else {
+            shutterText = shutterSpeed(ns);
+            shutterSub = angle + "°";
+        }
+
+        int kelvin = manualWbOn ? manualKelvin
+                : r != null && r.cctK > 0 ? r.cctK : manualKelvin;
+        wbText = kelvin > 0 ? kelvin + "K" : "—";
+
+        focusText = manualFocusOn ? focusDistance(manualFocusD)
+                : r != null && r.focusDiopters > 0.02f ? "AF " + focusDistance(r.focusDiopters) : "AF";
+
+        int evTenth = Math.round(bias * 10);
+        if (evTenth != evTextTenth) {
+            evTextTenth = evTenth;
+            evText = formatBias(bias);
+        }
+
+    }
+
     private DeviceSetup.Lens currentLens() {
         for (DeviceSetup.Lens l : lenses) if (l.id.equals(lensId)) return l;
         return null;
@@ -311,12 +498,16 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         this.fps = fps;
         this.outW = outW;
         this.outH = outH;
+        updateQuickCache();
         invalidate();
     }
 
     void setLocked(boolean on) {
         locked = on;
+        aeLocked = on;
+        afLocked = on;
         syncGlow(false);
+        updateQuickCache();
         if (on && focusPx >= 0) {
             focusShownAt = SystemClock.elapsedRealtime();
             focusAlpha.to(1);
@@ -334,7 +525,21 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     void setReadout(Engine.Readout r) {
         readout = r;
-        audioLevel.to(Math.max(0, Math.min(1, (r.audioDb + 60) / 60)));
+        if (r != null) {
+            // Follow the applied sensor values (they may be clamped by the device range)
+            // unless the finger is currently on that control.
+            boolean dragIso = (quickDragging && quickDrag == Q_ISO) || (proDragging && proPanel == Q_ISO);
+            boolean dragShutter = (quickDragging && quickDrag == Q_SHUTTER)
+                    || (proDragging && proPanel == Q_SHUTTER);
+            boolean dragWb = (quickDragging && quickDrag == Q_WB) || (proDragging && proPanel == Q_WB);
+            boolean dragEv = (quickDragging && quickDrag == Q_EV) || (proDragging && proPanel == Q_EV);
+            if (r.iso > 0 && !dragIso) manualIso = r.iso;
+            if (r.exposureNs > 0 && !dragShutter) manualShutterNs = r.exposureNs;
+            if (r.cctK > 0 && !manualWbOn && !dragWb) manualKelvin = r.cctK;
+            if (!dragEv && !dragBias) bias = r.evBias;
+            audioLevel.to(Math.max(0, Math.min(1, (r.audioDb + 60) / 60)));
+        }
+        updateQuickCache();
         kick();
     }
 
@@ -342,6 +547,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         storageMin = storageMinutes;
         battery = batteryPct;
         this.charging = charging;
+        batteryText = battery < 0 ? "—" : battery + "%";
+        updateQuickCache();
         invalidate();
     }
 
@@ -366,6 +573,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             } else {
                 showControls();
             }
+            // A zoom released during a lens switch is applied once the new camera is live.
+            if (pendingZoom) post(commitPendingZoom);
         } else {
             kick();
         }
@@ -384,6 +593,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         if (minimalMode == on) return;
         minimalMode = on;
         if (on) {
+            closeProPanel();
             removeCallbacks(autoHide);
             chrome.to(0);
         } else {
@@ -396,6 +606,116 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         return minimalMode;
     }
 
+    /** Capability ranges reported by the open camera. */
+    /** Reflect the persisted manual-exposure/focus state without restarting the camera. */
+    /** Capability ranges and manual-mode state supplied by the camera, not guessed by the UI. */
+    void setManualRanges(int isoLo, int isoHi, long expLo, long expHi, float focusLo,
+                         boolean sensor, boolean focus, boolean wb, int fps) {
+        isoMin = Math.max(1, isoLo);
+        isoMax = Math.max(isoMin, isoHi);
+        shutterMinNs = Math.max(1L, expLo);
+        shutterMaxNs = Math.max(shutterMinNs, expHi);
+        minFocusDiopters = focusLo;
+        manualSensorCap = sensor;
+        manualFocusCap = focus;
+        manualWbCap = wb;
+        if (fps > 0) this.fps = fps;
+        updateQuickCache();
+        invalidate();
+    }
+
+    void setManualState(boolean manualExposure, int iso, long shutterNs,
+                        boolean isoOn, boolean shutterOn, boolean wbOn,
+                        int kelvin, int tint, boolean focusOn, float focusDiopters,
+                        boolean peaking) {
+        manualExposureOn = manualExposure;
+        manualIso = Math.max(isoMin, Math.min(isoMax, iso));
+        manualShutterNs = Math.max(shutterMinNs, Math.min(shutterMaxNs, shutterNs));
+        manualIsoOn = isoOn && manualExposure;
+        manualShutterOn = shutterOn && manualExposure;
+        manualWbOn = wbOn;
+        manualKelvin = kelvin > 0 ? kelvin : manualKelvin;
+        manualTint = Math.max(-100, Math.min(100, tint));
+        manualFocusOn = focusOn;
+        manualFocusD = Math.max(0f, Math.min(Math.max(0.01f, minFocusDiopters), focusDiopters));
+        peakingOn = peaking;
+        updateQuickCache();
+        invalidate();
+    }
+
+    void setShutterUnit(boolean angle) {
+        shutterAngleUnit = angle;
+        updateQuickCache();
+        invalidate();
+    }
+
+    void setMonitoring(boolean peaking, boolean zebra, boolean clipping) {
+        peakingOn = peaking;
+        zebraOn = zebra;
+        clippingOn = clipping;
+        rebuildMonitorBitmap();
+        syncGlow(false);
+        invalidate();
+    }
+
+    void setMonitoringThresholds(int zebra, int clipping) {
+        zebraIre = Math.max(0, Math.min(109, zebra));
+        clippingIre = Math.max(0, Math.min(109, clipping));
+        rebuildMonitorBitmap();
+        invalidate();
+    }
+
+    void setPreviewAnalysis(Engine.PreviewAnalysis a) {
+        previewAnalysis = a;
+        rebuildMonitorBitmap();
+        invalidate();
+    }
+
+    /**
+     * Preview-only monitoring overlay: luma above the clipping/zebra IRE thresholds and the
+     * peaking edge field are baked into a small ARGB bitmap and scaled over the picture. The
+     * recorded file never sees this; it is UI canvas work only.
+     */
+    private void rebuildMonitorBitmap() {
+        Engine.PreviewAnalysis a = previewAnalysis;
+        if (a == null || (!peakingOn && !zebraOn && !clippingOn)) {
+            if (monitorBitmap != null) monitorBitmap.eraseColor(0);
+            monitorVersion = -1;
+            return;
+        }
+        if (monitorBitmap == null || monitorW != a.width || monitorH != a.height) {
+            monitorW = a.width;
+            monitorH = a.height;
+            monitorBitmap = android.graphics.Bitmap.createBitmap(monitorW, monitorH,
+                    android.graphics.Bitmap.Config.ARGB_8888);
+            monitorPixels = new int[monitorW * monitorH];
+        }
+        int clipLuma = ireToLuma(clippingIre);
+        int zebraLuma = ireToLuma(zebraIre);
+        int n = monitorW * monitorH;
+        for (int k = 0; k < n; k++) {
+            int out = 0;
+            int lum = a.luma[k] & 255;
+            int i = k % monitorW, j = k / monitorW;
+            if (clippingOn && lum >= clipLuma) {
+                out = 0xB0FF3B30;   // solid red clipping warning
+            } else if (zebraOn && lum >= zebraLuma) {
+                out = ((i + j) & 3) < 2 ? 0xB0FFD60A : 0;   // 45-degree-looking yellow zebra
+            } else if (peakingOn) {
+                int g = a.peaking[k] & 255;
+                if (g >= 22) out = 0xC0FFD60A;
+            }
+            monitorPixels[k] = out;
+        }
+        monitorBitmap.setPixels(monitorPixels, 0, monitorW, 0, 0, monitorW, monitorH);
+        monitorVersion = a.version;
+        invalidate();
+    }
+
+    private static int ireToLuma(int ire) {
+        return Math.max(0, Math.min(255, Math.round(16f + Math.max(0, Math.min(109, ire)) * 219f / 100f)));
+    }
+
     /** Horizon tilt on screen (degrees, NaN = unknown); shown with the grid like a phone level. */
     void setLevel(float deg) {
         levelDeg = deg;
@@ -406,11 +726,12 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         focusAlpha.to(0);
         bias = 0;
         sunOffset.to(0);
+        updateQuickCache();
         kick();
     }
 
     private void syncGlow(boolean snap) {
-        boolean[] on = {live, locked, stab, nr, tone};
+        boolean[] on = {live, locked, stab, nr, peakingOn};
         for (int i = 0; i < glow.length; i++) {
             if (snap) glow[i].snap(on[i] ? 1 : 0); else glow[i].to(on[i] ? 1 : 0);
         }
@@ -520,19 +841,40 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         }
     }
 
-    /** The picture rectangle: exactly the engine's preview viewport. */
-    private RectF picture() {
-        int[] v = Engine.fitViewport(getWidth(), getHeight(), Math.round(leftBar()), Math.round(rightBar()),
-                Math.round(bottomBar()), outW, outH);
+    /**
+     * The picture rectangle: exactly the engine's preview viewport. Filled into one reusable
+     * rect (only when the inputs change) so draw / hit-testing do not allocate.
+     */
+    private void updatePictureRect() {
+        int l = Math.round(leftBar()), r = Math.round(rightBar()), b = Math.round(bottomBar());
+        if (getWidth() == picForW && getHeight() == picForH && l == picForL && r == picForR
+                && b == picForB && outW == picForOutW && outH == picForOutH) return;
+        boolean portrait = getHeight() > getWidth();
+        int vwOut = portrait ? outH : outW;
+        int vhOut = portrait ? outW : outH;
+        int[] v = Engine.fitViewport(getWidth(), getHeight(), l, r, b, vwOut, vhOut);
         // GL's origin is bottom-left; flip to view coordinates
-        return new RectF(v[0], getHeight() - v[1] - v[3], v[0] + v[2], getHeight() - v[1]);
+        picRect.set(v[0], getHeight() - v[1] - v[3], v[0] + v[2], getHeight() - v[1]);
+        picForW = getWidth();
+        picForH = getHeight();
+        picForL = l;
+        picForR = r;
+        picForB = b;
+        picForOutW = outW;
+        picForOutH = outH;
+    }
+
+    private RectF picture() {
+        updatePictureRect();
+        return picRect;
     }
 
     // ------------------------------------------------------------------ drawing
 
     @Override
     protected void onDraw(Canvas c) {
-        RectF pic = picture();
+        updatePictureRect();
+        RectF pic = picRect;
         // the bars: solid black, the picture never runs under them
         p.setShader(null);
         p.setStyle(Paint.Style.FILL);
@@ -556,6 +898,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         }
         drawCover(c, pic);
         roundCorners(c, pic);
+        drawMonitorOverlay(c, pic);
         drawFocus(c, pic);
         if (ca > 0.003f) {
             if (ca > 0.997f) {
@@ -566,10 +909,31 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 c.restoreToCount(layer);
             }
         }
-        drawRecord(c);
-        drawRecordingChip(c);
+        drawZoomSlider(c, pic, ca);
+        drawProPanel(c);
+        if (ca < 0.997f) {
+            // The record button and elapsed time never fade out completely; the copy under
+            // the chrome layer and this one cross-fade as the chrome wakes or sleeps.
+            int layer = c.saveLayerAlpha(0, 0, getWidth(), getHeight(), (int) (255 * (1 - ca)));
+            drawRecord(c);
+            c.restoreToCount(layer);
+        }
+        drawMinimalRecordingChip(c);
+        drawMinimalLens(c);
         drawStatus(c);
         if (recording) postInvalidateDelayed(250);
+    }
+
+    /** Preview-only peaking / zebra / clipping overlay; never part of the recorded frame. */
+    private void drawMonitorOverlay(Canvas c, RectF pic) {
+        if (monitorBitmap == null || (!peakingOn && !zebraOn && !clippingOn)) return;
+        if (previewAnalysis != null && previewAnalysis.version != monitorVersion)
+            rebuildMonitorBitmap();
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setAlpha(255);
+        p.setFilterBitmap(false);
+        c.drawBitmap(monitorBitmap, null, pic, p);
     }
 
     /** Everything that auto-hides: readouts, toggles, side / bottom controls, overlays. */
@@ -578,9 +942,10 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         drawReadoutBar(c, pic);
         drawTiles(c);
         drawRight(c);
-        drawZoomSlider(c, pic);
         drawLensMenu(c);
         drawStatusCluster(c);
+        drawRecordingChip(c);
+        drawRecord(c);
         drawHud(c);
     }
 
@@ -613,10 +978,9 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         Icons.stroke(p, 15 * dp, charging ? 0xFF30D158 : low ? 0xFFFF6961 : 0xB3FFFFFF);
         Icons.battery(c, p, x + 8 * dp, cy, 15 * dp, Math.max(0, battery) / 100f, low);
         x += 18 * dp;
-        String pct = battery < 0 ? "—" : battery + "%";
         value.setTextSize(11.5f * dp);
         value.setColor(low ? 0xFFFF6961 : charging ? 0xFF6EE7A0 : WHITE);
-        c.drawText(pct, x, cy + 4 * dp, value);
+        c.drawText(batteryText, x, cy + 4 * dp, value);
         value.setTextAlign(Paint.Align.CENTER);
         value.setColor(WHITE);
 
@@ -636,8 +1000,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     }
 
     /**
-     * The record button is always visible, even while the rest of the chrome is asleep; it is
-     * drawn last so it stays above the lens menu and the fading overlays.
+     * The record button survives the chrome fade at the same place as the full shutter, so
+     * it never jumps and the camera is always one tap from recording.
      */
     private void drawRecord(Canvas c) {
         float x = shutterX(), y = shutterY(), ring = shutterRing();
@@ -658,25 +1022,62 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         c.restore();
     }
 
+    /** Minimal mode: lens + zoom indicator under the persistent top-left row. */
+    private void drawMinimalLens(Canvas c) {
+        if (!minimalMode) return;
+        float a = 1 - Math.min(1, chrome.f());
+        if (a < 0.01f) return;
+        int layer = c.saveLayerAlpha(0, 0, getWidth(), getHeight(), (int) (255 * a));
+        RectF r = minimalLensBounds();
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0x66000000);
+        c.drawRoundRect(r, r.height() / 2, r.height() / 2, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1, 0.6f * dp));
+        p.setColor(0x26FFFFFF);
+        c.drawRoundRect(r, r.height() / 2, r.height() / 2, p);
+        Icons.stroke(p, 14 * dp, 0xD9FFFFFF);
+        c.drawCircle(r.left + 13 * dp, r.centerY(), 5 * dp, p);
+        c.drawCircle(r.left + 13 * dp, r.centerY(), 2 * dp, p);
+        value.setTextSize(11.5f * dp);
+        value.setTextAlign(Paint.Align.LEFT);
+        value.setColor(WHITE);
+        c.drawText(minimalLensText(), r.left + 24 * dp, r.centerY() + 4 * dp, value);
+        value.setTextAlign(Paint.Align.CENTER);
+        value.setColor(WHITE);
+        c.restoreToCount(layer);
+    }
+
+    /** Elapsed time survives the chrome fade too, just under the lens / zoom pill. */
+    private void drawMinimalRecordingChip(Canvas c) {
+        if (!recording) return;
+        float a = 1 - Math.min(1, chrome.f());
+        if (a < 0.01f) return;
+        int layer = c.saveLayerAlpha(0, 0, getWidth(), getHeight(), (int) (255 * a));
+        drawRecordingChip(c);
+        c.restoreToCount(layer);
+    }
+
     private float statusTop() {
         return portrait() ? insetT + 10 * dp
-                : Math.max(insetT + 10 * dp, picture().top + 10 * dp);
+                : Math.max(insetT + 10 * dp, picRect.top + 10 * dp);
     }
 
     private float statusLeftEdge() {
-        return portrait() ? insetL + 12 * dp : picture().left + 12 * dp;
+        return portrait() ? insetL + 12 * dp : picRect.left + 12 * dp;
     }
 
     private RectF statusRect() {
         value.setTextSize(11.5f * dp);
-        String pct = battery < 0 ? "—" : battery + "%";
         float w = 18 * dp + value.measureText(clockText) + 9 * dp
-                + (charging ? 8 * dp : 0) + 18 * dp + value.measureText(pct);
-        float right = portrait() ? getWidth() - insetR - 12 * dp : picture().right - 12 * dp;
+                + (charging ? 8 * dp : 0) + 18 * dp + value.measureText(batteryText);
+        float right = portrait() ? getWidth() - insetR - 12 * dp : picRect.right - 12 * dp;
         float top = statusTop();
         right = Math.min(right, getWidth() - insetR - 8 * dp);
         float left = Math.max(insetL + 32 * dp, right - w);
-        return new RectF(left, top, left + w, top + 26 * dp);
+        statusR.set(left, top, left + w, top + 26 * dp);
+        return statusR;
     }
 
     /**
@@ -703,12 +1104,15 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     }
 
     private float statusClusterRight() {
-        return Math.max(resBounds.right, Math.max(fpsBounds.right, lookBounds.right));
+        float right = Math.max(resBounds.right, Math.max(fpsBounds.right, lookBounds.right));
+        if (!recBounds.isEmpty()) right = Math.max(right, recBounds.right);
+        return right;
     }
 
     private boolean statusToggleVisible() {
         layoutStatusChips();
-        return getWidth() >= 350 * dp && statusToggleBounds.left > statusClusterRight() + 3 * dp;
+        return statusToggleBounds.width() > 0
+                && statusToggleBounds.left > statusClusterRight() + 3 * dp;
     }
 
     /** Elapsed recording time: part of the status cluster, but never hidden. */
@@ -911,7 +1315,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     private void drawTiles(Canvas c) {
         float s = tileIcon(), half = tileHalf();
-        boolean[] on = {live, locked, stab, nr, tone};
+        boolean[] on = {live, locked, stab, nr, peakingOn};
         for (int i = 0; i < 5; i++) {
             float x = tileX(i), y = tileY(i), sc = press[i].f(), g = glow[i].f();
             boolean disabled = i == T_STAB && recording;
@@ -930,10 +1334,28 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 case T_LOCK: Icons.lock(c, p, x, y, s, on[i], tile); break;
                 case T_STAB: Icons.gyroscope(c, p, x, y, s, on[i]); break;
                 case T_NR: Icons.sparkles(c, p, x, y, s, on[i]); break;
-                default: Icons.tone(c, p, x, y, s, on[i]); break;
+                default: drawPeakingIcon(c, p, x, y, s); break;
             }
             c.restore();
         }
+    }
+
+    /** Focus-peaking tile: a focus bracket with a small in-focus edge mark. */
+    private void drawPeakingIcon(Canvas c, Paint p, float x, float y, float s) {
+        float q = s * 0.42f, arm = s * 0.22f;
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.5f * dp);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        c.drawLine(x - q, y - q, x - q + arm, y - q, p);
+        c.drawLine(x - q, y - q, x - q, y - q + arm, p);
+        c.drawLine(x + q, y - q, x + q - arm, y - q, p);
+        c.drawLine(x + q, y - q, x + q, y - q + arm, p);
+        c.drawLine(x - q, y + q, x - q + arm, y + q, p);
+        c.drawLine(x - q, y + q, x - q, y + q - arm, p);
+        c.drawLine(x + q, y + q, x + q - arm, y + q, p);
+        c.drawLine(x + q, y + q, x + q, y + q - arm, p);
+        c.drawLine(x - q * 0.35f, y + q * 0.15f, x, y - q * 0.35f, p);
+        c.drawLine(x, y - q * 0.35f, x + q * 0.35f, y + q * 0.15f, p);
     }
 
     private void drawRight(Canvas c) {
@@ -1022,88 +1444,83 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         c.drawRoundRect(rf, corner, corner, p);
     }
 
-    // ---------------------------------------------------------------- status bar
-    // The manual readouts live in the black bar below the picture (between the side bars).
-    // Five fixed slots keep shutter, ISO, WB and exposure visible in both orientations; the
-    // timer moved to the top-left cluster, the battery to the persistent clock chip.
-
-    private static final int R_SHUTTER = 0, R_ISO = 1, R_WB = 2, R_EV = 3, R_MIN = 4, R_METER = 5;
+    // ---------------------------------------------------------------- quick rail
+    // The manual readouts in the black bar below the picture are direct controls. Each value
+    // cell is dragged horizontally; AE / AF and stabilization are one-tap toggles. Keeping
+    // this row outside the picture means it can never cover the subject or the record button.
 
     private float rowY() {
         return getHeight() - insetB - 21 * dp;
     }
 
-    /** Slot rectangles for the readouts; the audio meter only exists while recording. */
+    /** Compact discrete chips, centred above the black bar. */
     private RectF[] rowLayout() {
-        float x0 = leftBar() + 8 * dp, x1 = getWidth() - rightBar() - 8 * dp;
+        float innerL = leftBar(), innerR = getWidth() - rightBar();
+        float avail = Math.min(innerR - innerL - 20 * dp, 380 * dp);
+        float gap = 6 * dp;
+        float slot = (avail - gap * (QUICK_COUNT - 1)) / QUICK_COUNT;
+        slot = Math.max(30 * dp, Math.min(54 * dp, slot));
+        float total = slot * QUICK_COUNT + gap * (QUICK_COUNT - 1);
+        float start = (innerL + innerR - total) / 2;
         float y = rowY(), h = 32 * dp;
-        boolean meter = recording && audioOn;
-        float meterW = meter ? 26 * dp : 0;
-        float gap = 4 * dp;
-        float slot = (x1 - x0 - meterW - gap * (meter ? 5 : 4)) / 5f;
-        slot = Math.min(slot, 78 * dp);
-        float total = slot * 5 + meterW + gap * (meter ? 5 : 4);
-        float start = (x0 + x1 - total) / 2;
-        RectF[] r = new RectF[6];
-        for (int k = 0; k < 5; k++) {
+        for (int k = 0; k < QUICK_COUNT; k++) {
             float left = start + k * (slot + gap);
-            r[k] = new RectF(left, y - h / 2, left + slot, y + h / 2);
+            quickSlots[k].set(left, y - h / 2, left + slot, y + h / 2);
         }
-        if (meter) {
-            float left = start + 5 * (slot + gap);
-            r[R_METER] = new RectF(left, y - h / 2, left + meterW, y + h / 2);
-        }
-        return r;
+        quickSlots[QUICK_COUNT].setEmpty();
+        return quickSlots;
     }
 
     private void drawReadoutBar(Canvas c, RectF pic) {
-        Engine.Readout r = readout;
-        String shutter = "—", angle = "SHUTTER", iso = "—", wb = "—", ev = "0.0";
-        if (r != null && r.exposureNs > 0) {
-            double sec = r.exposureNs / 1e9;
-            shutter = sec >= 0.25 ? String.format(Locale.US, "%.1f\"", sec) : "1/" + Math.round(1 / sec);
-            angle = Math.round(r.shutterAngle) + "°";
-            iso = String.valueOf(r.iso);
-            wb = r.cctK > 0 ? String.valueOf(r.cctK) : "—";
-            ev = Math.abs(r.evBias) < 0.05f ? "0.0" : String.format(Locale.US, "%+.1f", r.evBias);
-        }
         RectF[] lay = rowLayout();
-        readout(c, lay[R_SHUTTER], shutter, angle, 0);
-        readout(c, lay[R_ISO], iso, "ISO", 0);
-        readout(c, lay[R_WB], wb, "KELVIN", 0);
-        readout(c, lay[R_EV], ev, locked ? "AE LOCK" : "EV",
-                locked || Math.abs(bias) >= 0.05f ? YELLOW : 0);
-        String m = storageMin < 0 ? "—" : storageMin >= 600 ? "10h+" : String.valueOf(storageMin);
-        readout(c, lay[R_MIN], m, "LEFT", storageMin >= 0 && storageMin < 5 ? RED : 0);
-        if (lay[R_METER] != null) drawAudioMeter(c, lay[R_METER]);
+        boolean auto = !manualExposureOn;
+        drawQuickChip(c, lay[Q_AE], Q_AE, "AE", "LOCK", aeLocked, false);
+        drawQuickChip(c, lay[Q_AF], Q_AF, "AF", "LOCK", afLocked, false);
+        drawQuickChip(c, lay[Q_STAB], Q_STAB, stab ? "ON" : "OFF", "STAB", stab, false);
+        drawQuickChip(c, lay[Q_ISO], Q_ISO, isoText, auto ? "ISO A" : "ISO", !auto, auto);
+        drawQuickChip(c, lay[Q_SHUTTER], Q_SHUTTER, shutterText, auto ? "SHUT A" : "SHUT", !auto, auto);
+        drawQuickChip(c, lay[Q_WB], Q_WB, wbText, manualWbOn ? "WB" : "WB A", manualWbOn, !manualWbOn);
+        drawQuickChip(c, lay[Q_EV], Q_EV, evText, "EV",
+                aeLocked || Math.abs(bias) >= 0.05f, false);
+        drawQuickChip(c, lay[Q_FOCUS], Q_FOCUS, manualFocusOn ? focusText : "AF", "FOCUS",
+                manualFocusOn, !manualFocusOn);
     }
 
-    private void drawAudioMeter(Canvas c, RectF r) {
-        float lv = Math.max(0, Math.min(1, audioLevel.f()));
-        float bw = 2.6f * dp, gap = 2f * dp;
-        float total = bw * 5 + gap * 4;
-        float x0 = r.centerX() - total / 2, base = r.centerY() + 11 * dp;
-        for (int k = 0; k < 5; k++) {
-            float f0 = k / 5f;
-            float bh = 5 * dp + k * 2.2f * dp;
-            float bx = x0 + k * (bw + gap);
-            p.setShader(null);
+    /** One compact glass chip: value, tiny label, orange when active / automatic. */
+    private void drawQuickChip(Canvas c, RectF r, int index, String main, String sub,
+                               boolean active, boolean auto) {
+        boolean selected = proPanel == index;
+        boolean down = pressed == QUICK_BASE + index || (quickDragging && quickDrag == index);
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(selected ? 0x30F2A21A : down ? 0x2EFFFFFF : 0xA3161618);
+        c.drawRoundRect(r, 9 * dp, 9 * dp, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1, selected ? 1.1f * dp : 0.6f * dp));
+        p.setColor(selected ? 0xB3FFA21A : 0x24FFFFFF);
+        c.drawRoundRect(r, 9 * dp, 9 * dp, p);
+
+        value.setTextAlign(Paint.Align.CENTER);
+        label.setTextAlign(Paint.Align.CENTER);
+        value.setTextSize(10.8f * dp);
+        float maxW = Math.max(6 * dp, r.width() - 4 * dp);
+        float mw = value.measureText(main);
+        if (mw > maxW && mw > 0) value.setTextSize(10.8f * dp * maxW / mw);
+        value.setColor(active ? YELLOW : WHITE);
+        c.drawText(main, r.centerX(), r.centerY() - 1 * dp, value);
+
+        label.setTextSize(7.1f * dp);
+        float lw = label.measureText(sub);
+        if (lw > maxW && lw > 0) label.setTextSize(7.1f * dp * maxW / lw);
+        label.setColor((active || auto) ? YELLOW : GREY);
+        c.drawText(sub, r.centerX(), r.centerY() + 9 * dp, label);
+        if (active) {
             p.setStyle(Paint.Style.FILL);
-            p.setColor(f0 < lv ? (k == 4 ? RED : k == 3 ? YELLOW : 0xFF30D158) : 0x55FFFFFF);
-            rf.set(bx, base - bh, bx + bw, base);
-            c.drawRoundRect(rf, 1.2f * dp, 1.2f * dp, p);
+            p.setColor(YELLOW);
+            c.drawCircle(r.right - 6 * dp, r.top + 6 * dp, 1.8f * dp, p);
         }
-    }
-
-    private void readout(Canvas c, RectF r, String v, String l, int accent) {
-        value.setTextSize(13 * dp);
-        value.setColor(accent == RED ? 0xFFFF6961 : accent != 0 ? accent : WHITE);
-        c.drawText(v, r.centerX(), r.centerY() - 1 * dp, value);
-        value.setColor(WHITE);
-        label.setTextSize(8.5f * dp);
-        label.setColor(accent == YELLOW ? YELLOW : GREY);
-        c.drawText(l, r.centerX(), r.centerY() + 12 * dp, label);
         label.setColor(GREY);
+        value.setColor(WHITE);
     }
 
     private void drawHistogram(Canvas c, RectF pic) {
@@ -1176,138 +1593,220 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         c.restore();
     }
 
-    /** Zoom bar, moved below the status chips when the picture is too narrow for both. */
+    /**
+     * Slim vertical zoom rail at the right edge of the picture, Final Cut Camera style. Log
+     * travel, small optical-stop ticks and labels, a yellow thumb; no wide black pill. It sits
+     * inside the picture, clear of the shutter, settings and lens column in both orientations.
+     */
     private RectF zoomBarRect(RectF pic) {
-        float w = Math.min(pic.width() - 40 * dp, 320 * dp);
-        w = Math.max(80 * dp, Math.min(w, pic.width()));
-        float h = 46 * dp, top = pic.top + 12 * dp;
-        RectF sr = statusRect();
-        layoutStatusChips();
-        float clusterBottom = Math.max(resBounds.bottom, Math.max(fpsBounds.bottom, lookBounds.bottom));
-        if (top < sr.bottom + 4 * dp && pic.centerX() + w / 2 > sr.left - 34 * dp) {
-            top = sr.bottom + 6 * dp;
+        float x = pic.right - 20 * dp;
+        float top = pic.top + (portrait() ? 72 : 82) * dp;
+        float bottom = pic.bottom - (portrait() ? 22 : 28) * dp;
+        if (bottom - top < 150 * dp) {
+            top = pic.top + 38 * dp;
+            bottom = pic.bottom - 16 * dp;
         }
-        if (top < clusterBottom + 6 * dp && pic.centerX() + w / 2 > statusLeftEdge() - 6 * dp) {
-            top = clusterBottom + 6 * dp;
-        }
-        return new RectF(pic.centerX() - w / 2, top, pic.centerX() + w / 2, top + h);
+        if (bottom - top < 90 * dp) bottom = top + 90 * dp;
+        zoomTrackL = x;
+        zoomTrackY = top;
+        zoomTrackR = bottom;
+        zoomBar.set(x - 36 * dp, top - 18 * dp, x + 26 * dp, bottom + 18 * dp);
+        return zoomBar;
     }
 
-    /** Zoom slider: drag the track, tap a lens stop, or pinch anywhere on the picture. */
+    private void layoutZoomTrack() {
+        // kept for the existing call sites; the rail geometry lives in zoomBarRect()
+    }
+
+    /** Persistent rail: stays visible (dimmed) while the chrome sleeps. */
+    private void drawZoomSlider(Canvas c, RectF pic, float chromeAlpha) {
+        if (zoomPresets.length < 2 || isSwitching() || lensMenu || proPanel != PANEL_NONE) return;
+        float a = 0.52f + 0.48f * Math.max(0, Math.min(1, chromeAlpha));
+        int layer = -1;
+        if (chromeAlpha > 0.02f && a < 0.995f) {
+            layer = c.saveLayerAlpha(0, 0, getWidth(), getHeight(), (int) (255 * a));
+        }
+        drawZoomSlider(c, pic);
+        if (layer >= 0) c.restoreToCount(layer);
+    }
+
+    /** Slim track, yellow fill, optical stop ticks + labels and a small yellow thumb. */
     private void drawZoomSlider(Canvas c, RectF pic) {
-        if (zoomPresets.length < 2 || isSwitching()) return;
-        RectF bar = zoomBarRect(pic);
-        float h = bar.height();
-        p.setShader(null);
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(0xCC161618);
-        c.drawRoundRect(bar, h / 2, h / 2, p);
-        zoomTrackL = bar.left + 22 * dp;
-        zoomTrackR = bar.right - 22 * dp;
-        zoomTrackY = bar.top + 18 * dp;
-
+        zoomBarRect(pic);
+        float x = zoomTrackL, top = zoomTrackY, bottom = zoomTrackR;
         float t = Math.max(0, Math.min(1, zoomSlide.f()));
-        float thumbX = zoomTrackL + (zoomTrackR - zoomTrackL) * t;
+        float thumbY = bottom - (bottom - top) * t;
+
+        p.setShader(null);
+        p.setStyle(Paint.Style.STROKE);
         p.setStrokeCap(Paint.Cap.ROUND);
-        p.setStrokeWidth(3 * dp);
-        p.setColor(0x40FFFFFF);
-        c.drawLine(zoomTrackL, zoomTrackY, zoomTrackR, zoomTrackY, p);
+        p.setStrokeWidth(1.8f * dp);
+        p.setColor(0x3DFFFFFF);
+        c.drawLine(x, top, x, bottom, p);
         p.setColor(YELLOW);
-        c.drawLine(zoomTrackL, zoomTrackY, thumbX, zoomTrackY, p);
+        c.drawLine(x, bottom, x, thumbY, p);
 
-        value.setTextAlign(Paint.Align.CENTER);
+        value.setTextAlign(Paint.Align.RIGHT);
         for (int k = 0; k < zoomPresets.length; k++) {
-            float px = zoomTrackL + (zoomTrackR - zoomTrackL) * zoomPos(zoomPresets[k]);
-            boolean on = Math.abs(zoom - zoomPresets[k]) < 0.06f;
-            p.setStyle(Paint.Style.FILL);
+            float py = bottom - (bottom - top) * zoomPos(zoomPresets[k]);
+            boolean on = Math.abs(Math.log(zoom / Math.max(0.01f, zoomPresets[k]))) < 0.02f;
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(on ? 1.6f * dp : 1f * dp);
             p.setColor(on ? YELLOW : 0x99FFFFFF);
-            c.drawCircle(px, zoomTrackY, (on ? 2.6f : 2f) * dp, p);
-            value.setTextSize(10 * dp);
-            value.setColor(on ? YELLOW : 0xB3FFFFFF);
-            String label = zoomLabels != null ? zoomLabels[k] : "1×";
-            c.drawText(label, px, bar.top + 38 * dp, value);
+            c.drawLine(x - 3 * dp, py, x + (on ? 7 : 5) * dp, py, p);
+            String text = zoomLabels != null && k < zoomLabels.length ? zoomLabels[k] : "1×";
+            value.setTextSize((on ? 10.5f : 9.5f) * dp);
+            value.setColor(on ? YELLOW : 0xCCFFFFFF);
+            c.drawText(text, x - 10 * dp, py + 3.5f * dp, value);
         }
 
-        float tr = 8.5f * dp * Math.max(0.7f, zoomThumb.f());
+        // Yellow capsule thumb, not a big white dot.
+        float tw = 3.2f * dp, th = 9f * dp * Math.max(0.85f, zoomThumb.f());
         p.setStyle(Paint.Style.FILL);
-        p.setColor(0xFFFFFFFF);
-        c.drawCircle(thumbX, zoomTrackY, tr + 1.5f * dp, p);
+        p.setColor(0x66000000);
+        rf.set(x - tw - 1.5f * dp, thumbY - th, x + tw + 1.5f * dp, thumbY + th);
+        c.drawRoundRect(rf, tw + 1.5f * dp, tw + 1.5f * dp, p);
         p.setColor(YELLOW);
-        c.drawCircle(thumbX, zoomTrackY, tr, p);
-
-        boolean exact = false;
-        for (float z : zoomPresets) if (Math.abs(zoom - z) < 0.06f) exact = true;
-        if (zoomDragging || !exact) {
-            String text = formatZoom(posZoom(zoomSlide.f()));
-            value.setTextSize(13 * dp);
-            float tw = value.measureText(text) + 20 * dp;
-            float tx = Math.max(bar.left + tw / 2, Math.min(bar.right - tw / 2, thumbX));
-            float by = bar.bottom + 4 * dp;
-            RectF bubble = new RectF(tx - tw / 2, by, tx + tw / 2, by + 24 * dp);
-            p.setColor(0xF2FFD60A);
-            c.drawRoundRect(bubble, bubble.height() / 2, bubble.height() / 2, p);
-            value.setColor(0xFF000000);
-            c.drawText(text, bubble.centerX(), bubble.centerY() + 4.5f * dp, value);
+        rf.set(x - tw, thumbY - th, x + tw, thumbY + th);
+        c.drawRoundRect(rf, tw, tw, p);
+        if (zoomDragging || pinching) {
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(1.3f * dp);
+            p.setColor(0x99FFD60A);
+            c.drawCircle(x, thumbY, 13 * dp, p);
         }
+
+        // Current value in a small dark pill above the rail.
+        value.setTextAlign(Paint.Align.CENTER);
+        value.setTextSize(10.5f * dp);
+        float tw2 = value.measureText(zoomText) + 16 * dp;
+        float px = Math.max(pic.left + 8 * dp + tw2 / 2,
+                Math.min(pic.right - 8 * dp - tw2 / 2, x + tw2 / 2 + 2 * dp));
+        float py = top - 28 * dp;
+        rf.set(px - tw2 / 2, py - 10 * dp, px + tw2 / 2, py + 10 * dp);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xB3000000);
+        c.drawRoundRect(rf, 10 * dp, 10 * dp, p);
+        value.setColor(zoomDragging || pinching ? YELLOW : WHITE);
+        c.drawText(zoomText, px, py + 4 * dp, value);
+        value.setTextAlign(Paint.Align.CENTER);
         value.setColor(WHITE);
     }
 
     private static String formatZoom(float z) {
         if (z >= 9.95f) return "10×";
-        return (Math.round(z * 10) / 10f) + "×";
+        float r = Math.round(z * 10) / 10f;
+        return (Math.abs(r - Math.round(r)) < 0.05f ? String.valueOf(Math.round(r)) : String.valueOf(r)) + "×";
     }
 
     private int zoomHit(float x, float y, RectF pic) {
         if (zoomPresets.length < 2 || isSwitching()) return -1;
         RectF bar = zoomBarRect(pic);
         if (!bar.contains(x, y)) return -1;
-        // the stop labels at the bottom take a tap; anywhere else is the track
-        if (y > bar.top + 26 * dp) {
-            float tl = bar.left + 22 * dp, tr = bar.right - 22 * dp;
-            for (int k = 0; k < zoomPresets.length; k++) {
-                float px = tl + (tr - tl) * zoomPos(zoomPresets[k]);
-                if (Math.abs(x - px) < 26 * dp) return ZOOM_CHIP + k;
-            }
+        // A stop label wins within 18 dp vertically; anywhere else on the rail is the track.
+        int best = -1;
+        float bd = 18 * dp;
+        for (int k = 0; k < zoomPresets.length; k++) {
+            float py = zoomTrackR - (zoomTrackR - zoomTrackY) * zoomPos(zoomPresets[k]);
+            float d = Math.abs(y - py);
+            if (d < bd) { bd = d; best = k; }
         }
-        return ZOOM_SLIDER;
+        return best >= 0 ? ZOOM_CHIP + best : ZOOM_SLIDER;
     }
 
-    private void zoomFromX(float x) {
-        float t = (x - zoomTrackL) / (zoomTrackR - zoomTrackL);
-        float z = posZoom(t);
-        zoom = z;
-        zoomSlide.snap(zoomPos(z));
+    /** The rail is vertical: the pointer's Y maps to log zoom travel. */
+    private void zoomFromX(float y, boolean force) {
+        float span = Math.max(1, zoomTrackR - zoomTrackY);
+        float z = posZoom((zoomTrackR - y) / span);
+        if (Math.abs(z - zoom) > 0.0005f) {
+            zoom = z;
+            zoomSlide.snap(zoomPos(z));
+            updateZoomText();
+        }
         int near = nearestPreset(z);
         if (near != zoomNearPreset) {
             zoomNearPreset = near;
             if (near >= 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
         }
-        long now = android.os.SystemClock.uptimeMillis();
-        if (now - zoomSentAt > 45) {
+        long now = SystemClock.uptimeMillis();
+        if (!isSwitching() && (force || now - zoomSentAt > 45)) {
             zoomSentAt = now;
             cb.onZoom(z);
         }
         invalidate();
     }
 
+    /** Log-distance to a lens stop, in ratio space (5% is close enough to snap). */
     private int nearestPreset(float z) {
         int best = -1;
-        float bd = 1f;
-        float p = zoomPos(z);
+        float bd = 0.05f;
         for (int k = 0; k < zoomPresets.length; k++) {
-            float d = Math.abs(p - zoomPos(zoomPresets[k]));
+            if (zoomPresets[k] <= 0) continue;
+            float d = Math.abs((float) Math.log(z / zoomPresets[k]));
             if (d < bd) { bd = d; best = k; }
         }
-        return bd < 0.06f ? best : -1;
+        return best;
     }
 
-    private void snapZoom() {
-        int k = nearestPreset(zoom);
-        float target = k >= 0 ? zoomPresets[k] : zoom;
-        zoomSlide.to(zoomPos(target));
+    /** Immediate, exact stop selection: one onZoom, plus the matching physical lens. */
+    private void selectPreset(int k) {
+        if (k < 0 || k >= zoomPresets.length) return;
+        float z = zoomPresets[k];
+        zoom = z;
+        zoomSlide.snap(zoomPos(z));
         zoomNearPreset = k;
+        updateZoomText();
         performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        zoomThumb.snap(1.35);
+        zoomThumb.to(1);
+        // One path only: onZoom carries the exact stop ratio, and the host resolves it to the
+        // matching physical lens. Calling onLens here too would start a second lens switch.
+        if (isSwitching()) {
+            pendingZoom = true;
+            pendingZoomRatio = z;
+        } else {
+            cb.onZoom(z);
+        }
         kick();
+    }
+
+    private void finishZoomDrag() {
+        zoomDragging = false;
+        zoomThumb.to(1);
+        int k = nearestPreset(zoom);
+        if (k >= 0) {
+            selectPreset(k);
+        } else {
+            zoomSlide.snap(zoomPos(zoom));
+            zoomNearPreset = -1;
+            if (isSwitching()) {
+                pendingZoom = true;
+                pendingZoomRatio = zoom;
+            } else {
+                cb.onZoom(zoom);
+            }
+            kick();
+        }
+        showControls();
+    }
+
+    private void finishPinch() {
+        zoomThumb.to(1);
+        int k = nearestPreset(zoom);
+        if (k >= 0) {
+            selectPreset(k);
+        } else {
+            zoomSlide.snap(zoomPos(zoom));
+            zoomNearPreset = -1;
+            if (isSwitching()) {
+                pendingZoom = true;
+                pendingZoomRatio = zoom;
+            } else {
+                cb.onZoom(zoom);
+            }
+            kick();
+        }
+        showControls();
     }
 
     /** The lens picker: one row per lens - name, 35 mm equivalent, real focal length. */
@@ -1365,10 +1864,477 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     // ------------------------------------------------------------------ touch
 
+    private String minimalLensText() {
+        DeviceSetup.Lens l = currentLens();
+        String z = formatZoom(zoom);
+        return l == null ? z : (l.front ? "FRONT " : l.label() + " ") + z;
+    }
+
+    private RectF minimalLensBounds() {
+        value.setTextSize(11.5f * dp);
+        float w = 30 * dp + value.measureText(minimalLensText());
+        float left = statusLeftEdge();
+        float top = statusTop() + (recording ? 32 * dp : 0);
+        return new RectF(left, top, left + w, top + 26 * dp);
+    }
+
+    // ------------------------------------------------------------------ mini menu
+    // One focused slider panel at a time. It floats inside the bottom of the picture so it
+    // never covers the centre or the record button. The track is a functional gradient:
+    // ISO dark->light, WB cold->white->warm, EV negative->neutral->positive.
+
+    private void openProPanel(int control) {
+        if (control < Q_ISO || control > Q_FOCUS) return;
+        proPanel = control;
+        proDragging = false;
+        proPanelTouch = false;
+        updatePictureRect();
+        rowLayout();
+        proPanelBounds();
+        ensureProGradient();
+        updateProRangeText();
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        showControls();
+        kick();
+    }
+
+    private void closeProPanel() {
+        proPanel = PANEL_NONE;
+        proDragging = false;
+        proPanelTouch = false;
+        invalidate();
+    }
+
+    private float proPanelWidth() {
+        return Math.max(160 * dp, Math.min(280 * dp, picRect.width() - 24 * dp));
+    }
+
+    private RectF proPanelBounds() {
+        updatePictureRect();
+        rowLayout();
+        float w = proPanelWidth();
+        float h = 88 * dp;
+        float bottom = portrait()
+                ? shutterY() - shutterRing() - 14 * dp
+                : picRect.bottom - 10 * dp;
+        bottom = Math.max(picRect.top + 8 * dp + h,
+                Math.min(bottom, getHeight() - insetB - 8 * dp));
+        float cx = proPanel >= 0 && proPanel < QUICK_COUNT
+                ? quickSlots[proPanel].centerX() : picRect.centerX();
+        float left = Math.max(picRect.left + 10 * dp,
+                Math.min(picRect.right - 10 * dp - w, cx - w / 2));
+        float top = Math.max(picRect.top + 8 * dp, bottom - h);
+        proPanelRect.set(left, top, left + w, top + h);
+        proModeRect.set(left + w - 14 * dp - 58 * dp, top + 8 * dp,
+                left + w - 14 * dp, top + 28 * dp);
+        proTrackRect.set(left + 14 * dp, top + 54 * dp, left + w - 14 * dp, top + 62 * dp);
+        return proPanelRect;
+    }
+
+    private int proPanelHit(float x, float y) {
+        proPanelBounds();
+        if (!proPanelRect.contains(x, y)) return -1;
+        if (proModeRect.contains(x, y)) return PANEL_MODE;
+        if (proTrackRect.contains(x, y)) return PANEL_TRACK;
+        return PANEL_BODY;
+    }
+
+    private void ensureProGradient() {
+        float width = Math.max(1, proTrackRect.width());
+        if (proGradientFor == proPanel && Math.abs(width - proGradientWidth) < 0.5f) return;
+        int[] colors;
+        switch (proPanel) {
+            case Q_WB: colors = GRAD_WB; break;
+            case Q_EV: colors = GRAD_EV; break;
+            case Q_SHUTTER: colors = GRAD_SHUTTER; break;
+            case Q_FOCUS: colors = GRAD_FOCUS; break;
+            default: colors = GRAD_ISO; break;
+        }
+        proGradient = new LinearGradient(0, 0, width, 0, colors, null, Shader.TileMode.CLAMP);
+        proGradientFor = proPanel;
+        proGradientWidth = width;
+    }
+
+    private void updateProRangeText() {
+        switch (proPanel) {
+            case Q_ISO:
+                proMinText = String.valueOf((int) isoMin);
+                proMaxText = String.valueOf((int) isoMax);
+                break;
+            case Q_SHUTTER: {
+                long hi = Math.max(1L, Math.min(shutterMaxNs, 1_000_000_000L / Math.max(1, fps)));
+                proMinText = shutterSpeed(Math.max(1L, shutterMinNs));
+                proMaxText = shutterSpeed(hi);
+                break;
+            }
+            case Q_WB:
+                proMinText = "2000K";
+                proMaxText = "10000K";
+                break;
+            case Q_EV:
+                proMinText = "-2.0";
+                proMaxText = "+2.0";
+                break;
+            default:
+                proMinText = "∞";
+                proMaxText = minFocusDiopters > 0 ? focusDistance(minFocusDiopters) : "—";
+                break;
+        }
+    }
+
+    private String proTitle() {
+        switch (proPanel) {
+            case Q_ISO: return "ISO";
+            case Q_SHUTTER: return "SHUTTER";
+            case Q_WB: return "WHITE BALANCE";
+            case Q_EV: return "EV";
+            default: return "FOCUS";
+        }
+    }
+
+    private String proValueText() {
+        switch (proPanel) {
+            case Q_ISO: return isoText;
+            case Q_SHUTTER: return shutterText;
+            case Q_WB: return manualWbOn && manualTint != 0
+                    ? wbText + "  " + (manualTint > 0 ? "+" : "") + manualTint : wbText;
+            case Q_EV: return evText;
+            default: return focusText;
+        }
+    }
+
+    private boolean proAuto() {
+        switch (proPanel) {
+            case Q_ISO: return !manualExposureOn;
+            case Q_SHUTTER: return false;
+            case Q_WB: return !manualWbOn;
+            case Q_FOCUS: return !manualFocusOn;
+            default: return false;
+        }
+    }
+
+    private String proModeText() {
+        switch (proPanel) {
+            case Q_SHUTTER: return shutterAngleUnit ? "ANGLE" : "SPEED";
+            case Q_ISO:
+            case Q_WB: return proAuto() ? "AUTO" : "MANUAL";
+            case Q_FOCUS: return manualFocusOn ? "MF" : "AF";
+            default: return "RESET";
+        }
+    }
+
+    private float proFraction() {
+        switch (proPanel) {
+            case Q_ISO: {
+                float lo = Math.max(1f, isoMin), hi = Math.max(lo, isoMax);
+                float v = Math.max(lo, Math.min(hi, shownIso()));
+                return (float) (Math.log(v / lo) / Math.log(hi / lo));
+            }
+            case Q_SHUTTER: {
+                long lo = Math.max(1L, shutterMinNs);
+                long hi = Math.max(lo, Math.min(shutterMaxNs, 1_000_000_000L / Math.max(1, fps)));
+                long v = Math.max(lo, Math.min(hi, shownShutterNs()));
+                return (float) (Math.log(v / (double) lo) / Math.log(hi / (double) lo));
+            }
+            case Q_WB:
+                return Math.max(0f, Math.min(1f, (shownKelvin() - 2000f) / 8000f));
+            case Q_EV:
+                return Math.max(0f, Math.min(1f, (bias + 2f) / 4f));
+            default: {
+                float hi = Math.max(0.01f, minFocusDiopters);
+                float v = manualFocusOn ? manualFocusD : shownFocus();
+                return Math.max(0f, Math.min(1f, v / hi));
+            }
+        }
+    }
+
+    private void panelAction() {
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        switch (proPanel) {
+            case Q_SHUTTER:
+                shutterAngleUnit = !shutterAngleUnit;
+                cb.onShutterAngleView(shutterAngleUnit);
+                showHud(shutterAngleUnit ? "Shutter Angle" : "Shutter Speed");
+                break;
+            case Q_ISO:
+                if (manualExposureOn) {
+                    manualExposureOn = false;
+                    manualIsoOn = false;
+                    manualShutterOn = false;
+                    cb.onManualExposure(false);
+                } else if (!manualSensorCap) {
+                    showHud("Manual exposure unsupported");
+                    break;
+                } else {
+                    manualIso = shownIso();
+                    manualShutterNs = shownShutterNs();
+                    manualExposureOn = true;
+                    manualIsoOn = true;
+                    manualShutterOn = true;
+                    cb.onManualIso(manualIso);
+                    cb.onManualShutterNs(manualShutterNs);
+                }
+                break;
+            case Q_WB:
+                if (manualWbOn) {
+                    manualWbOn = false;
+                    cb.onWhiteBalanceAuto(true);
+                } else {
+                    manualKelvin = shownKelvin();
+                    manualWbOn = true;
+                    cb.onManualKelvin(manualKelvin);
+                    cb.onManualTint(manualTint);
+                }
+                break;
+            case Q_FOCUS:
+                if (manualFocusOn) {
+                    manualFocusOn = false;
+                    cb.onManualFocus(0f, false);
+                } else if (manualFocusCap && minFocusDiopters > 0.01f) {
+                    manualFocusD = Math.max(0.01f, Math.min(minFocusDiopters,
+                            manualFocusD > 0.01f ? manualFocusD : shownFocus()));
+                    manualFocusOn = true;
+                    cb.onManualFocus(manualFocusD, true);
+                } else {
+                    showHud("Fixed focus");
+                }
+                break;
+            default:
+                bias = 0;
+                sunOffset.to(0);
+                cb.onExposureBias(0);
+                break;
+        }
+        updateQuickCache();
+        kick();
+    }
+
+    private void beginProDrag(float x, float y) {
+        proDragging = true;
+        proDownX = x;
+        proDownY = y;
+        switch (proPanel) {
+            case Q_ISO:
+            case Q_SHUTTER:
+                proStartValue = shownIso();
+                proStartNs = shownShutterNs();
+                break;
+            case Q_WB:
+                proStartKelvin = shownKelvin();
+                proStartTint = manualWbOn ? manualTint : 0;
+                break;
+            case Q_EV:
+                proStartValue = bias;
+                break;
+            default:
+                proStartValue = shownFocus();
+                break;
+        }
+    }
+
+    private void enterManualExposure(float iso, long ns) {
+        manualExposureOn = true;
+        manualIsoOn = true;
+        manualShutterOn = true;
+        manualIso = iso;
+        manualShutterNs = ns;
+        cb.onManualIso(manualIso);
+        cb.onManualShutterNs(manualShutterNs);
+    }
+
+    private void updateProDrag(float x, float y, boolean force) {
+        if (!proDragging) return;
+        long now = SystemClock.uptimeMillis();
+        float span = Math.max(1, proTrackRect.width());
+        float dx = x - proDownX;
+        float dy = y - proDownY;
+        switch (proPanel) {
+            case Q_ISO: {
+                if (!manualExposureOn && !manualSensorCap) { showHud("Manual exposure unsupported"); return; }
+                if (!manualExposureOn) enterManualExposure(proStartValue, proStartNs);
+                float stops = Math.max(2f, (float) (Math.log(isoMax / isoMin) / Math.log(2)));
+                float v = proStartValue * (float) Math.pow(2, dx / span * stops);
+                v = Math.max(isoMin, Math.min(isoMax, Math.round(v / 10f) * 10f));
+                manualIso = v;
+                manualIsoOn = true;
+                manualExposureOn = true;
+                manualShutterOn = true;
+                if (!force && now - quickSentAt < 45) break;
+                quickSentAt = now;
+                cb.onManualIso(v);
+                break;
+            }
+            case Q_SHUTTER: {
+                if (!manualExposureOn && !manualSensorCap) { showHud("Manual exposure unsupported"); return; }
+                if (!manualExposureOn) enterManualExposure(proStartValue, proStartNs);
+                long frame = 1_000_000_000L / Math.max(1, readout != null && readout.fps > 0 ? readout.fps : fps);
+                long hi = Math.max(1L, Math.min(shutterMaxNs, frame));
+                long lo = Math.max(1L, Math.min(shutterMinNs, hi));
+                double stops = Math.max(1.0, Math.log((double) hi / lo) / Math.log(2));
+                long v = (long) (Math.max(lo, Math.min(hi,
+                        proStartNs * Math.pow(2, dx / span * stops))) / 1000L) * 1000L;
+                manualShutterNs = v;
+                manualShutterOn = true;
+                manualExposureOn = true;
+                manualIsoOn = true;
+                if (!force && now - quickSentAt < 45) break;
+                quickSentAt = now;
+                cb.onManualShutterNs(v);
+                break;
+            }
+            case Q_WB: {
+                int v = Math.round(proStartKelvin + dx / span * 8000f);
+                v = Math.max(2000, Math.min(10000, Math.round(v / 50f) * 50));
+                int t = Math.round(proStartTint - dy / span * 220f);
+                t = Math.max(-100, Math.min(100, t));
+                manualKelvin = v;
+                manualTint = t;
+                manualWbOn = true;
+                if (!force && now - quickSentAt < 45) break;
+                quickSentAt = now;
+                cb.onManualKelvin(v);
+                cb.onManualTint(t);
+                break;
+            }
+            case Q_EV: {
+                float v = Math.max(-2f, Math.min(2f, proStartValue + dx / span * 4f));
+                bias = Math.round(v * 10f) / 10f;
+                if (!force && now - quickSentAt < 45) break;
+                quickSentAt = now;
+                cb.onExposureBias(bias);
+                break;
+            }
+            default: {
+                float hi = Math.max(0.01f, minFocusDiopters);
+                float v = Math.max(0f, Math.min(hi,
+                        Math.round((proStartValue + dx / span * hi) * 100f) / 100f));
+                manualFocusD = v;
+                manualFocusOn = true;
+                if (!force && now - quickSentAt < 45) break;
+                quickSentAt = now;
+                cb.onManualFocus(v, true);
+                break;
+            }
+        }
+        updateQuickCache();
+        invalidate();
+    }
+
+    private void handleProPanelTouch(MotionEvent ev, float x, float y) {
+        int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            int hit = proPanelHit(x, y);
+            if (hit == PANEL_MODE) {
+                panelAction();
+            } else if (hit == PANEL_TRACK) {
+                beginProDrag(x, y);
+            }
+            return;
+        }
+        if (proDragging && action == MotionEvent.ACTION_MOVE) {
+            updateProDrag(x, y, false);
+            return;
+        }
+        if (proDragging && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            if (action == MotionEvent.ACTION_UP) updateProDrag(x, y, true);
+            proDragging = false;
+            updateQuickCache();
+            invalidate();
+        }
+    }
+
+    /** Compact single-control mini-menu with a functional gradient track. */
+    private void drawProPanel(Canvas c) {
+        if (proPanel == PANEL_NONE) return;
+        RectF box = proPanelBounds();
+        ensureProGradient();
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0x55000000);
+        rf.set(box);
+        rf.offset(0, 2 * dp);
+        c.drawRoundRect(rf, 16 * dp, 16 * dp, p);
+        p.setColor(0xEE121214);
+        c.drawRoundRect(box, 16 * dp, 16 * dp, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1, 0.6f * dp));
+        p.setColor(0x33FFFFFF);
+        c.drawRoundRect(box, 16 * dp, 16 * dp, p);
+
+        value.setTextAlign(Paint.Align.LEFT);
+        value.setTextSize(10.5f * dp);
+        value.setColor(0xFFB8B8BD);
+        c.drawText(proTitle(), box.left + 14 * dp, box.top + 19 * dp, value);
+
+        boolean auto = proAuto();
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(auto ? 0x2EFF9F0A : 0x1AFFFFFF);
+        c.drawRoundRect(proModeRect, 9 * dp, 9 * dp, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1, 0.5f * dp));
+        p.setColor(auto ? 0x66FF9F0A : 0x33FFFFFF);
+        c.drawRoundRect(proModeRect, 9 * dp, 9 * dp, p);
+        value.setTextAlign(Paint.Align.CENTER);
+        value.setTextSize(8.2f * dp);
+        value.setColor(auto ? YELLOW : WHITE);
+        c.drawText(proModeText(), proModeRect.centerX(), proModeRect.centerY() + 3 * dp, value);
+
+        value.setTextAlign(Paint.Align.RIGHT);
+        value.setTextSize(13.5f * dp);
+        value.setColor(auto ? YELLOW : WHITE);
+        c.drawText(proValueText(), proModeRect.left - 8 * dp, box.top + 38 * dp, value);
+
+        gradientMatrix.setTranslate(proTrackRect.left, 0);
+        if (proGradient != null) proGradient.setLocalMatrix(gradientMatrix);
+        gradientPaint.setShader(proGradient);
+        c.drawRoundRect(proTrackRect, 4 * dp, 4 * dp, gradientPaint);
+        gradientPaint.setShader(null);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1, 0.5f * dp));
+        p.setColor(0x33FFFFFF);
+        c.drawRoundRect(proTrackRect, 4 * dp, 4 * dp, p);
+        p.setColor(0x3DFFFFFF);
+        for (int k = 1; k < 4; k++) {
+            float tickX = proTrackRect.left + proTrackRect.width() * k / 4f;
+            c.drawLine(tickX, proTrackRect.top + 1.5f * dp,
+                    tickX, proTrackRect.bottom - 1.5f * dp, p);
+        }
+
+        float u = Math.max(0f, Math.min(1f, proFraction()));
+        float tx = proTrackRect.left + proTrackRect.width() * u;
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0x66000000);
+        c.drawCircle(tx, proTrackRect.centerY() + 1.5f * dp, 8.5f * dp, p);
+        p.setColor(WHITE);
+        c.drawCircle(tx, proTrackRect.centerY(), 7 * dp, p);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.4f * dp);
+        p.setColor(YELLOW);
+        c.drawCircle(tx, proTrackRect.centerY(), 8.8f * dp, p);
+
+        value.setTextAlign(Paint.Align.LEFT);
+        value.setTextSize(8f * dp);
+        value.setColor(GREY);
+        c.drawText(proMinText, proTrackRect.left, box.top + 78 * dp, value);
+        value.setTextAlign(Paint.Align.RIGHT);
+        c.drawText(proMaxText, proTrackRect.right, box.top + 78 * dp, value);
+        value.setTextAlign(Paint.Align.CENTER);
+        value.setColor(WHITE);
+    }
+
     private int hit(float x, float y) {
+        updatePictureRect();
         if (chromeHidden()) {
-            // Minimal state: only the record button is live; everything else wakes the chrome.
-            if (near(x, y, shutterX(), shutterY(), shutterRing() + 10 * dp)) return B_SHUTTER;
+            // Minimal state: record, lens / zoom indicator and the persistent zoom pill stay
+            // live. The picture still focuses (and pinches) on the first tap.
+            if (minimalMode) {
+                if (minimalLensBounds().contains(x, y)) return B_LENS;
+                if (near(x, y, shutterX(), shutterY(), shutterRing() + 12 * dp)) return B_SHUTTER;
+            }
+            if (statusBounds.contains(x, y)) return -4;
+            int z = zoomHit(x, y, picRect);
+            if (z >= 0) return z;
+            if (picRect.contains(x, y)) return PICTURE;
             return -2;
         }
         if (lensMenu) {
@@ -1383,6 +2349,15 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         if (lookBounds.contains(x, y)) return B_LOOK;
         if (recBounds.contains(x, y)) return -4;      // elapsed time is not a focus target
 
+        // In portrait the record ring sits just above the rail; its bottom slop wins there.
+        if (portrait() && near(x, y, shutterX(), shutterY(), shutterRing() + 8 * dp)) return B_SHUTTER;
+        int q = quickHit(x, y);
+        if (q >= 0) return q;
+
+        // The zoom pill sits above the picture and must win before the generic picture tap.
+        int z = zoomHit(x, y, picRect);
+        if (z >= 0) return z;
+
         boolean por = portrait();
         if (lenses.size() > 1
                 && Math.abs(x - lensButtonX()) < (por ? 34 : 52) * dp
@@ -1396,10 +2371,20 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         if (near(x, y, settingsX(), settingsY(), (por ? 28 : 32) * dp)) return B_SETTINGS;
         if (Math.abs(x - lookX()) < (por ? 30 : 50) * dp
                 && Math.abs(y - lookY()) < 22 * dp) return B_LOOK;
-        RectF pic = picture();
-        int z = zoomHit(x, y, pic);
-        if (z >= 0) return z;
-        if (pic.contains(x, y)) return PICTURE;
+        if (picRect.contains(x, y)) return PICTURE;
+        return -1;
+    }
+
+    /** Quick rail with vertical slop; the black bar is short but fingers are not. */
+    private int quickHit(float x, float y) {
+        RectF[] lay = rowLayout();
+        float slop = 7 * dp;
+        for (int i = 0; i < QUICK_COUNT; i++) {
+            RectF r = lay[i];
+            if (r.isEmpty()) continue;
+            if (x >= r.left - 3 * dp && x <= r.right + 3 * dp
+                    && y >= r.top - slop && y <= r.bottom + slop) return QUICK_BASE + i;
+        }
         return -1;
     }
 
@@ -1416,6 +2401,32 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     @Override
     public boolean onTouchEvent(MotionEvent ev) {
         float x = ev.getX(), y = ev.getY();
+        if (proPanel != PANEL_NONE) {
+            int action = ev.getActionMasked();
+            if (proPanelTouch || proDragging) {
+                handleProPanelTouch(ev, x, y);
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    proPanelTouch = false;
+                }
+                return true;
+            }
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (proPanelBounds().contains(x, y)) {
+                    proPanelTouch = true;
+                    handleProPanelTouch(ev, x, y);
+                    return true;
+                }
+                // A quick chip keeps the panel alive until its tap/drag decides; the shutter
+                // and everything else dismiss the panel first.
+                if (quickHit(x, y) < 0) {
+                    boolean shutter = near(x, y, shutterX(), shutterY(), shutterRing() + 12 * dp);
+                    closeProPanel();
+                    pressed = -1;
+                    pressedFromHidden = false;
+                    if (!shutter) return true;
+                }
+            }
+        }
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: {
                 downX = x;
@@ -1423,6 +2434,10 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 longFired = false;
                 dragBias = false;
                 pinching = false;
+                quickDrag = -1;
+                quickDragging = false;
+                quickStep = Integer.MIN_VALUE;
+                pendingZoom = false;
                 boolean hidden = chromeHidden();
                 pressedFromHidden = hidden;
                 pressed = hit(x, y);
@@ -1430,15 +2445,28 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                     zoomDragging = false;
                     if (pressed == B_SHUTTER) shutterPress.to(0.9);
                     else if (pressed >= 0 && pressed < press.length) press[pressed].to(0.88);
+                    if (pressed == ZOOM_SLIDER) {
+                        layoutZoomTrack();
+                        zoomDragging = true;
+                        zoomThumb.snap(1.5);
+                        zoomFromX(y, true);
+                    } else if (pressed == PICTURE) {
+                        biasAtDown = bias;
+                        postDelayed(longPress, 500);
+                    }
                     if (pressed == -2 || pressed == -1) pressed = -1;
                     showControls();
                     kick();
                     return true;
                 }
+                if (pressed >= QUICK_BASE && pressed < QUICK_BASE + QUICK_COUNT) {
+                    beginQuick(pressed - QUICK_BASE, x, y);
+                }
                 zoomDragging = pressed == ZOOM_SLIDER;
                 if (zoomDragging) {
+                    layoutZoomTrack();
                     zoomThumb.snap(1.5);
-                    zoomFromX(x);
+                    zoomFromX(y, true);
                 }
                 if (pressed == B_SHUTTER) shutterPress.to(0.9);
                 else if (pressed >= 0 && pressed < press.length) press[pressed].to(0.88);
@@ -1450,6 +2478,12 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 return true;
             }
             case MotionEvent.ACTION_POINTER_DOWN: {
+                if (quickDrag >= 0) {
+                    if (quickDragging) sendQuick(quickDrag, true, SystemClock.uptimeMillis());
+                    quickDrag = -1;
+                    quickDragging = false;
+                    pressed = -1;
+                }
                 if (ev.getPointerCount() == 2 && (pressed == PICTURE || pressed == ZOOM_CHIP
                         || pressed == ZOOM_SLIDER
                         || (pressed >= ZOOM_CHIP && pressed < ZOOM_CHIP + zoomPresets.length))) {
@@ -1465,7 +2499,9 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             case MotionEvent.ACTION_POINTER_UP: {
                 if (pinching) {
                     pinching = false;
+                    finishPinch();
                     pressed = -1;
+                    removeCallbacks(longPress);
                 }
                 return true;
             }
@@ -1473,19 +2509,39 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 if (pinching && ev.getPointerCount() >= 2) {
                     float d = spacing(ev);
                     if (pinchStartDist > 1 && d > 1 && zoomPresets.length > 0) {
-                        float lo = zoomMin, hi = zoomMax;
-                        float z = Math.max(lo, Math.min(hi, pinchStartZoom * d / pinchStartDist));
-                        if (Math.abs(z - zoom) > 0.01f) {
+                        float z = Math.max(zoomMin, Math.min(zoomMax, pinchStartZoom * d / pinchStartDist));
+                        if (Math.abs(z - zoom) > 0.005f) {
                             zoom = z;
                             zoomSlide.snap(zoomPos(z));
-                            cb.onZoom(z);
+                            updateZoomText();
+                            int near = nearestPreset(z);
+                            if (near != zoomNearPreset) {
+                                zoomNearPreset = near;
+                                if (near >= 0) performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                            }
+                            if (!isSwitching()) cb.onZoom(z);
                             invalidate();
                         }
                     }
                     return true;
                 }
+                if (quickDrag >= 0) {
+                    handleQuickMove(x, y);
+                    return true;
+                }
                 if (zoomDragging) {
-                    zoomFromX(x);
+                    zoomFromX(y, false);
+                    return true;
+                }
+                // A press that started on a lens stop becomes a normal rail drag once it
+                // moves vertically, so stops are both tappable and draggable.
+                if (pressed >= ZOOM_CHIP && pressed < ZOOM_CHIP + zoomPresets.length
+                        && Math.abs(y - downY) > 8 * dp
+                        && Math.abs(y - downY) > Math.abs(x - downX)) {
+                    layoutZoomTrack();
+                    zoomDragging = true;
+                    zoomThumb.snap(1.5);
+                    zoomFromX(y, false);
                     return true;
                 }
                 if (pressed == PICTURE && focusPx >= 0 && focusAlpha.f() > 0.05f
@@ -1497,6 +2553,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                     focusAlpha.to(1);
                     focusShownAt = SystemClock.elapsedRealtime();
                     cb.onExposureBias(bias);
+                    updateQuickCache();
                     invalidate();
                 }
                 return true;
@@ -1512,24 +2569,36 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 for (Spring s : press) s.to(1);
                 kick();
                 if (ev.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+                    if (quickDrag >= 0 && quickDragging) sendQuick(quickDrag, true, SystemClock.uptimeMillis());
+                    quickDrag = -1;
+                    quickDragging = false;
                     zoomDragging = false;
                     zoomThumb.to(1);
                     showControls();
                     return true;
                 }
+                if (quickDrag >= 0) {
+                    finishQuickDrag(x, y);
+                    return true;
+                }
                 if (zoomDragging) {
-                    zoomDragging = false;
-                    zoomThumb.to(1);
-                    snapZoom();
-                    showControls();
+                    finishZoomDrag();
                     return true;
                 }
                 showControls();
                 if (fromHidden) {
-                    // The first tap only wakes the chrome, except for the record button.
+                    // The first tap wakes the chrome, but the essentials act immediately.
                     if (b == B_SHUTTER
-                            && near(x, y, shutterX(), shutterY(), shutterRing() + 10 * dp)) {
+                            && near(x, y, shutterX(), shutterY(), shutterRing() + 12 * dp)) {
                         click(B_SHUTTER);
+                    } else if (b == B_LENS && lenses.size() > 1
+                            && minimalLensBounds().contains(x, y)) {
+                        click(B_LENS);
+                    } else if (b >= ZOOM_CHIP) {
+                        if (hit(x, y) == b) click(b);
+                    } else if (b == PICTURE) {
+                        if (!dragBias && !longFired) focusTap(x, y, false);
+                        dragBias = false;
                     }
                     return true;
                 }
@@ -1538,6 +2607,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                     dragBias = false;
                 } else if (b == -3) {
                     setLensMenu(false);
+                } else if (b >= QUICK_BASE && b < QUICK_BASE + QUICK_COUNT) {
+                    if (hit(x, y) == b) quickTap(b - QUICK_BASE);
                 } else if (b >= ZOOM_CHIP) {
                     if (hit(x, y) == b) click(b);
                 } else if (b >= MENU_ROW && hit(x, y) == b) {
@@ -1555,6 +2626,244 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         }
     }
 
+    // ------------------------------------------------------------------ quick rail gestures
+
+    private long shownShutterNs() {
+        if (manualExposureOn && manualShutterOn) return manualShutterNs;
+        return readout != null && readout.exposureNs > 0 ? readout.exposureNs : manualShutterNs;
+    }
+
+    private int shownKelvin() {
+        if (manualWbOn) return manualKelvin;
+        return readout != null && readout.cctK > 0 ? readout.cctK : manualKelvin;
+    }
+
+    private void beginQuick(int i, float x, float y) {
+        if (isSwitching()) {
+            quickDrag = -1;
+            return;
+        }
+        if (i != Q_ISO && i != Q_SHUTTER && i != Q_WB && i != Q_EV && i != Q_FOCUS) {
+            quickDrag = -1;
+            return;
+        }
+        if ((i == Q_ISO || i == Q_SHUTTER) && !manualSensorCap) {
+            showHud("Manual exposure unsupported");
+            quickDrag = -1;
+            return;
+        }
+        quickDrag = i;
+        quickDragging = false;
+        // A comfortable full-range drag, independent of how narrow the phone is.
+        quickDragSpan = Math.max(140 * dp, rowLayout()[i].width() * 2f);
+        if (i == Q_ISO) {
+            quickStartValue = manualExposureOn ? manualIso : shownIso();
+            quickStartNs = manualExposureOn ? manualShutterNs : shownShutterNs();
+        } else if (i == Q_SHUTTER) {
+            quickStartValue = manualExposureOn ? manualIso : shownIso();
+            quickStartNs = manualExposureOn ? manualShutterNs : shownShutterNs();
+        } else if (i == Q_EV) {
+            quickStartValue = bias;
+        } else if (i == Q_FOCUS) {
+            quickStartValue = manualFocusOn ? manualFocusD : shownFocus();
+        } else {
+            quickStartKelvin = shownKelvin();
+            quickStartTint = manualWbOn ? manualTint : 0;
+        }
+    }
+
+    private int shownIso() {
+        if (manualExposureOn && manualIsoOn) return Math.round(manualIso);
+        return readout != null && readout.iso > 0 ? readout.iso : Math.round(manualIso);
+    }
+
+    private float shownFocus() {
+        if (manualFocusOn) return manualFocusD;
+        return readout != null && readout.focusDiopters > 0 ? readout.focusDiopters : 0f;
+    }
+
+    private void handleQuickMove(float x, float y) {
+        float dx = x - downX, dy = y - downY;
+        if (!quickDragging) {
+            if (Math.abs(dx) < 7 * dp || Math.abs(dx) < Math.abs(dy) * 0.8f) return;
+            quickDragging = true;
+            if (proPanel != PANEL_NONE) closeProPanel();
+        }
+        long now = SystemClock.uptimeMillis();
+        float span = Math.max(1, quickDragSpan);
+        switch (quickDrag) {
+            case Q_ISO: {
+                if (!manualExposureOn) enterManualExposure(quickStartValue, quickStartNs);
+                float stops = Math.max(2f, (float) (Math.log(isoMax / isoMin) / Math.log(2)));
+                float v = quickStartValue * (float) Math.pow(2, dx / span * stops);
+                v = Math.max(isoMin, Math.min(isoMax, Math.round(v / 10f) * 10f));
+                manualIso = v;
+                manualIsoOn = true;
+                manualExposureOn = true;
+                int step = Math.round(v / 100f);
+                if (step != quickStep) {
+                    quickStep = step;
+                    tick(now);
+                    updateQuickCache();
+                }
+                sendQuick(Q_ISO, false, now);
+                break;
+            }
+            case Q_SHUTTER: {
+                if (!manualExposureOn) enterManualExposure(quickStartValue, quickStartNs);
+                long frame = 1_000_000_000L / Math.max(1, readout != null && readout.fps > 0 ? readout.fps : fps);
+                long hi = Math.max(1L, Math.min(shutterMaxNs, frame));
+                long lo = Math.max(1L, Math.min(shutterMinNs, hi));
+                double stops = Math.max(1.0, Math.log((double) hi / lo) / Math.log(2));
+                double ns = quickStartNs * Math.pow(2, dx / span * stops);
+                long value = (long) (Math.max(lo, Math.min(hi, ns)) / 1000L) * 1000L;
+                manualShutterNs = value;
+                manualShutterOn = true;
+                manualExposureOn = true;
+                int fpsNow = readout != null && readout.fps > 0 ? readout.fps : fps;
+                int step = (int) Math.round(value * 360.0 * fpsNow / 1e9 / 15.0);
+                if (step != quickStep) {
+                    quickStep = step;
+                    tick(now);
+                    updateQuickCache();
+                }
+                sendQuick(Q_SHUTTER, false, now);
+                break;
+            }
+            case Q_WB: {
+                int value = Math.round(quickStartKelvin + dx / span * 7500f);
+                value = Math.max(2000, Math.min(10000, Math.round(value / 50f) * 50));
+                int tintValue = Math.round(quickStartTint - dy / span * 220f);
+                tintValue = Math.max(-100, Math.min(100, tintValue));
+                manualKelvin = value;
+                manualTint = tintValue;
+                manualWbOn = true;
+                int step = value / 100 + tintValue * 13;
+                if (step != quickStep) {
+                    quickStep = step;
+                    tick(now);
+                    updateQuickCache();
+                }
+                sendQuick(Q_WB, false, now);
+                break;
+            }
+            case Q_FOCUS: {
+                float range = Math.max(0.01f, minFocusDiopters);
+                float value = quickStartValue + dx / span * range;
+                value = Math.max(0f, Math.min(range, Math.round(value * 100f) / 100f));
+                manualFocusD = value;
+                manualFocusOn = true;
+                int step = Math.round(value * 100f);
+                if (step != quickStep) {
+                    quickStep = step;
+                    tick(now);
+                    updateQuickCache();
+                }
+                sendQuick(Q_FOCUS, false, now);
+                break;
+            }
+            case Q_EV: {
+                float value = Math.max(-2f, Math.min(2f, quickStartValue + dx / span * 4.0f));
+                value = Math.round(value * 10f) / 10f;
+                bias = value;
+                int step = Math.round(value * 5f);
+                if (step != quickStep) {
+                    quickStep = step;
+                    tick(now);
+                    updateQuickCache();
+                }
+                sendQuick(Q_EV, false, now);
+                break;
+            }
+            default:
+                break;
+        }
+        invalidate();
+    }
+
+    private void tick(long now) {
+        if (now - quickHapticAt < 35) return;
+        quickHapticAt = now;
+        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+    }
+
+    private void sendQuick(int i, boolean force, long now) {
+        if (!force && now - quickSentAt < 45) return;
+        quickSentAt = now;
+        switch (i) {
+            case Q_ISO: cb.onManualIso(manualIso); break;
+            case Q_SHUTTER: cb.onManualShutterNs(manualShutterNs); break;
+            case Q_WB:
+                cb.onManualKelvin(manualKelvin);
+                cb.onManualTint(manualTint);
+                break;
+            case Q_EV: cb.onExposureBias(bias); break;
+            case Q_FOCUS: cb.onManualFocus(manualFocusD, manualFocusOn); break;
+            default: break;
+        }
+    }
+
+    private void finishQuickDrag(float x, float y) {
+        int i = quickDrag;
+        boolean dragged = quickDragging;
+        quickDrag = -1;
+        quickDragging = false;
+        if (i < 0) return;
+        if (!dragged) {
+            quickTap(i);
+            return;
+        }
+        sendQuick(i, true, SystemClock.uptimeMillis());
+        updateQuickCache();
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        showControls();
+        kick();
+    }
+
+    private void quickTap(int i) {
+        if (isSwitching()) return;
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        switch (i) {
+            case Q_AE:
+                aeLocked = !aeLocked;
+                cb.onToggleAeLock();
+                showHud(aeLocked ? "AE Lock On" : "AE Lock Off");
+                break;
+            case Q_AF:
+                afLocked = !afLocked;
+                cb.onToggleAfLock();
+                showHud(afLocked ? "AF Lock On" : "AF Lock Off");
+                break;
+            case Q_STAB:
+                if (!recording) {
+                    stab = !stab;
+                    syncGlow(false);
+                    cb.onStabilization(stab);
+                }
+                break;
+            case Q_ISO:
+            case Q_SHUTTER:
+            case Q_WB:
+            case Q_EV:
+            case Q_FOCUS: {
+                boolean wasOpen = proPanel == i;
+                openProPanel(i);
+                if (i == Q_ISO) {
+                    // Auto exposure goes straight to manual from the live AE values.
+                    if (!manualExposureOn || wasOpen) panelAction();
+                } else if ((i == Q_WB || i == Q_FOCUS) && wasOpen) {
+                    panelAction();
+                }
+                break;
+            }
+            default:
+                return;
+        }
+        updateQuickCache();
+        invalidate();
+        kick();
+    }
+
     private void focusTap(float x, float y, boolean lock) {
         RectF pic = picture();
         if (!pic.contains(x, y) || isSwitching()) return;
@@ -1562,6 +2871,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         focusPy = y;
         bias = 0;
         sunOffset.snap(0);
+        updateQuickCache();
         focusScale.snap(1.45);
         focusScale.to(1);
         focusAlpha.snap(1);
@@ -1574,6 +2884,12 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     private void click(int b) {
         if (isSwitching() && b != B_GALLERY && b != B_MINIMAL) return;   // camera restarting
+        if (b >= ZOOM_CHIP && b < QUICK_BASE) {
+            showControls();
+            int k = b - ZOOM_CHIP;
+            if (k >= 0 && k < zoomPresets.length) selectPreset(k);
+            return;
+        }
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         if (b == B_MINIMAL) {
             setMinimalMode(!minimalMode);
@@ -1581,17 +2897,6 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             return;
         }
         showControls();
-        if (b >= ZOOM_CHIP) {
-            int k = b - ZOOM_CHIP;
-            if (k >= 0 && k < zoomPresets.length) {
-                zoomNearPreset = k;
-                zoomSlide.to(zoomPos(zoomPresets[k]));
-                zoomThumb.snap(1.35);
-                zoomThumb.to(1);
-                kick();
-            }
-            return;
-        }
         switch (b) {
             case B_SHUTTER: cb.onShutter(); break;
             case B_GALLERY: cb.onGallery(); break;
@@ -1607,7 +2912,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 break;
             case T_STAB: if (!recording) { stab = !stab; syncGlow(false); cb.onStabilization(stab); } break;
             case T_NR: nr = !nr; syncGlow(false); cb.onNoiseReduction(nr); break;
-            case T_TONE: tone = !tone; syncGlow(false); cb.onToneMapping(tone); break;
+            case T_PEAK: peakingOn = !peakingOn; syncGlow(false); cb.onPeaking(peakingOn); break;
             case B_LOOK: if (!recording) cb.onLookToggle(); break;
             case B_RES: if (!recording) cb.onResolutionCycle(); break;
             case B_FPS: if (!recording) cb.onFpsCycle(); break;
@@ -1658,12 +2963,13 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         boolean zoomMoving = zoomSlide.step(dt);
         moving |= zoomMoving;
         moving |= zoomThumb.step(dt);
-        if (!zoomDragging && Math.abs(posZoom(zoomSlide.f()) - zoom) > 0.004f) {
+        if (!zoomDragging && !pinching && Math.abs(posZoom(zoomSlide.f()) - zoom) > 0.004f) {
             long now = SystemClock.uptimeMillis();
             if (!zoomMoving || now - zoomSentAt > 55) {
                 zoomSentAt = now;
                 zoom = posZoom(zoomSlide.f());
-                cb.onZoom(zoom);
+                updateZoomText();
+                if (!isSwitching()) cb.onZoom(zoom);
             }
         }
         invalidate();

@@ -114,9 +114,9 @@ Reserved for later minor releases: `Daylight`, `Reversal`, `Negative`, `Halide`,
 
 ## 3. Tags and artifacts
 
-- **Git tag:** `v` plus SemVer, without the name. For this release: `v0.2.0-beta`.
-- **Release title:** `ProCam 0.2.0-beta "Push"`. This is the only official place for the codename.
-- **APK asset:** the signed APK and `SHA256SUMS.txt`. Name the release asset with version and codename, for example `ProCam-0.2.0-beta-Push.apk`; spaces in a codename become hyphens, as in `ProCam-1.2.0-Fine-Grain.apk`. CI build artifacts may carry the short commit hash instead (`ProCam-<version>-<sha>.apk`).
+- **Git tag:** `v` plus SemVer, without the name. For this release: `v0.3.0-beta`.
+- **Release title:** `ProCam 0.3.0-beta "Latitude"`. This is the only official place for the codename.
+- **APK asset:** the signed APK and `SHA256SUMS.txt`. Name the release asset with version and codename, for example `ProCam-0.3.0-beta-Latitude.apk`; spaces in a codename become hyphens, as in `ProCam-1.2.0-Fine-Grain.apk`. CI build artifacts may carry the short commit hash instead (`ProCam-<version>-<sha>.apk`).
 - **`versionName`:** SemVer only. The codename does not belong in `app/build.gradle`.
 - **GitHub:** alpha, beta and RC builds get the pre-release flag. Stable releases get the APK and `SHA256SUMS.txt` as assets.
 - **Build metadata:** the commit hash belongs in the build artifact name and release notes, not in `versionName`.
@@ -125,7 +125,7 @@ Reserved for later minor releases: `Daylight`, `Reversal`, `Negative`, `Halide`,
 ## 4. Release checklist
 
 1. Scope freeze and codename confirmed.
-2. `versionName` and `versionCode` set according to this document. For `0.2.0-beta`: `0.2.0-beta` / `400800`.
+2. `versionName` and `versionCode` set according to this document. For `0.3.0-beta`: `0.3.0-beta` / `600800`.
 3. Settings migration from the last published version tested.
 4. All Tier-A devices tested, including a 30-minute 4K30 soak.
 5. Thermal, battery and frame-drop budgets met.
@@ -145,19 +145,19 @@ A release that misses a data-safety check does not ship. A missing feature is no
 - A withdrawn release stays visible as a tag and GitHub release, with a warning and a pointer to the fix. Nothing that users have installed is deleted.
 - Security fixes ship as a patch first, then as an advisory.
 
-## 6. Release notes: 0.2.0-beta "Push"
+## 6. Release notes: 0.3.0-beta "Latitude"
 
 | | |
 |---|---|
-| Version | `0.2.0-beta` |
-| Codename | **Push** |
-| versionCode | `400800` |
+| Version | `0.3.0-beta` |
+| Codename | **Latitude** |
+| versionCode | `600800` |
 | Era | 8mm |
 | Status | Public beta, GitHub pre-release |
-| Previous public build | `0.1.0-beta "Latent"` (published as VidUltra) |
-| Focus | Performance, stability, battery life, background recording, gallery and camera controls |
+| Previous public build | `0.2.0-beta "Push"` |
+| Focus | Performance, stability, battery life, background recording, gallery, camera controls and audio routing |
 
-"Push" is push processing: getting more out of the material without pretending it is something else. This release is about making the existing RAW pipeline comfortable to use for longer takes, not about adding a new image thesis.
+"Latitude" is exposure latitude: the room a negative has before it clips. This release is about making the RAW pipeline comfortable to use for longer takes, in portrait and landscape, with more control over what gets recorded and how it is reviewed.
 
 ### Highlights
 
@@ -189,7 +189,8 @@ A release that misses a data-safety check does not ship. A missing feature is no
 **Camera controls**
 
 - Lens presets expose the optical stops of a logical multi-camera. The zoom slider snaps to those stops and continues into digital zoom.
-- Manual exposure with ISO steps from 100 to 3200 and shutter speeds from 1/24 to 1/500, subject to what the camera HAL accepts, alongside the automatic 180° shutter.
+- Manual exposure with ISO steps from 100 to 3200 and shutter speeds from 1/24 to 1/500, subject to what the camera HAL accepts, alongside the automatic 180° shutter. On supported sensors the ISO and shutter heads show AUTO instead of pretending a manual value is active.
+- A compact quick rail keeps AE/AF, stabilization, ISO, shutter, white balance, exposure compensation and focus within one thumb reach. The lens pill switches between the 0.6x, 1x and 2.6x optical stops directly.
 - White balance presets (Auto, Daylight, Cloudy, Shade, Tungsten, Fluorescent) and focus distance presets (Auto, infinity, 2 m, 1 m, 0.5 m).
 - Noise reduction levels Light, Balanced and Strong; grain Natural, Fine and Clean; dynamic tone mapping can be switched off.
 
@@ -198,6 +199,14 @@ A release that misses a data-safety check does not ship. A missing feature is no
 - A disconnected camera or a transient HAL error now triggers a reopen instead of leaving a dead session. Camera-in-use errors retry as well.
 - Lens enumeration failures no longer take down app start; the app continues with an empty lens list and reports the error in the log.
 - The file is registered with MediaStore as pending and published only after the muxer finishes, so other apps do not see a half-written clip.
+
+**Interface and audio**
+
+- Portrait and landscape both work. Controls auto-hide after a few seconds; a top-corner pill keeps clock and battery visible, and minimal mode leaves only the record button and live indicator.
+- The settings sheet is a scrollable bottom panel with Camera / Tools / Audio tabs, grouped rows and switches on the right.
+- Audio source picker: Auto, built-in, wired, USB or Bluetooth. Bluetooth SCO is used on phones that support it.
+- The lens pill switches directly between the 0.6x, 1x and 2.6x optical stops. 1x selects the wide lens and 2.6x the telephoto lens immediately, using the hidden logical camera when the OEM exposes it.
+- Compact quick rail: AE/AF, stabilization, ISO, shutter, white balance, exposure compensation and focus.
 
 ### Fixes
 
@@ -227,37 +236,11 @@ A release that misses a data-safety check does not ship. A missing feature is no
 
 ### Upgrade notes
 
-- The published build must report `versionName 0.3.0-beta` and `versionCode 600800`. For a ProCam install with the same application ID and signing key, this is higher than `0.2.0-beta` (`versionCode 400800`), so Android treats it as an upgrade.
+- The published build reports `versionName 0.3.0-beta` and `versionCode 600800`. For a ProCam install with the same application ID and signing key, this is higher than `0.2.0-beta` (`versionCode 400800`), so Android treats it as an upgrade.
 - Upgrading over an existing ProCam install requires the same signing key. A debug-signed CI build and a release-signed build cannot update over each other; uninstall the old build first. Recordings in `DCIM/ProCam` are not removed by an uninstall.
 - The `0.1.0-beta` public beta was published as VidUltra. ProCam uses a different application ID and installs alongside it. Settings are not imported. Recordings in `DCIM/VidUltra` stay where they are and appear in the new gallery.
-- Coming from a ProCam build made after the rename with the same key: existing settings are kept. New options default to screen-off recording on, battery saver off, noise reduction on with Balanced denoise, and gallery sorting by newest.
+- Coming from a ProCam build made after the rename with the same key: existing settings are kept. New options default to screen-off recording on, battery saver off, noise reduction on with Balanced denoise, gallery sorting by newest, and audio source Auto.
 - The first gallery open asks for video read access. Denying it leaves the gallery empty; the permission can be granted later in Android settings.
 - For an existing ProCam install, no settings or file-format migration is required for `0.3.0-beta`. Recordings remain standard MP4 files with HEVC Main10 or H.264 video and AAC audio.
-
-## 0.3.0-beta — Latitude
-
-**Release focus:** portrait-friendly framing, a quieter camera UI and more audio inputs.
-
-### Highlights
-
-- **Portrait and minimal chrome.** The camera now works in portrait and landscape. Controls auto-hide after a few seconds; a persistent top-corner pill keeps the clock and battery visible. Minimal mode leaves only the record button and live indicator.
-- **Clearer settings.** The sheet is a scrollable bottom panel with Camera / Tools / Audio tabs, grouped rows and switches on the right. The old dark visual language is retained.
-- **Audio source picker.** Choose Auto, Built-in, Wired, USB or Bluetooth. The recording path prefers the selected device and routes Bluetooth SCO on supported phones.
-- **Optical lens switching.** 1x selects the wide lens (23 mm equivalent) and 2.6x selects the telephoto lens (59 mm) immediately, using the hidden logical camera when the OEM exposes it.
-- **Gallery polish.** The gallery adapts to landscape with three columns and keeps the day sections, single sort menu, month rail and compact list rows.
-- **Stability.** Fixed a gyroscope sensor-listener leak that could exhaust Android's 128-listener limit after repeated camera retries. Camera open now re-selects a lens if the vendor camera service drops it.
-
-### Known limitations
-
-- **Bluetooth audio is voice-grade.** HFP/SCO microphones are typically mono and narrowband, and the link can take a few hundred milliseconds to engage. A2DP-only headsets have no microphone.
-- **Accessory routing is not hardware-tested here.** Wired, USB and Bluetooth sources depend on the phone's audio policy and the accessory. USB microphones may need a powered OTG connection; the encoder remains fixed at 48 kHz stereo.
-- **Runtime Bluetooth permission.** Android 12+ asks for `BLUETOOTH_CONNECT`; denying it leaves Bluetooth diagnostics and some routes unavailable.
-- **Still stepped manual controls.** ISO, shutter, white balance and focus remain presets. Continuous ISO/shutter, Kelvin/tint, focus peaking, zebras and waveform are planned, not shipped (see `docs/FINAL_CAMERA_PARITY.md`).
-- **Gallery list.** Compact rows are implemented; the list toggle still needs a final on-device pass after the landscape gallery change.
-
-### Upgrade notes
-
-- Requires the same signing key as the installed ProCam build. Settings and recordings are preserved.
-- Audio source defaults to Auto. Existing recordings are unchanged.
 
 *Product names and trademarks belong to their respective owners.*

@@ -11,12 +11,23 @@ import android.media.MediaRecorder;
 import android.util.Log;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 
 /** 48 kHz stereo AAC-LC at 256 kbps, matching Motion Cam Pro's audio track. */
 final class AudioEncoder implements Runnable {
     private static final String TAG = "PROCAM";
     private static final int RATE = 48000;
     private static final int CHANNELS = 2;
+    /** Pre-encoder trim in dB. -24 .. +12, applied before the safety limiter. */
+    private static volatile float gainDb = 0f;
+
+    static void setGainDb(float db) {
+        gainDb = Math.max(-24f, Math.min(12f, db));
+    }
+
+    static float gainDb() {
+        return gainDb;
+    }
 
     private final Muxer muxer;
     private final Context context;
@@ -66,6 +77,24 @@ final class AudioEncoder implements Runnable {
         }
     }
 
+    /** Trim before encoding, with a soft knee just under full scale so loud transients do not clip. */
+    private static void applyGainAndLimiter(ByteBuffer b, int n) {
+        float gain = (float) Math.pow(10, gainDb / 20.0);
+        b.order(ByteOrder.LITTLE_ENDIAN);
+        for (int k = 0; k + 1 < n; k += 2) {
+            float s = b.getShort(k) / 32768f * gain;
+            float a = Math.abs(s);
+            if (a > 0.95f) {
+                a = 0.95f + 0.05f * (float) Math.tanh((a - 0.95f) / 0.05f);
+                s = Math.copySign(a, s);
+            }
+            int out = Math.round(s * 32767f);
+            if (out > 32767) out = 32767;
+            if (out < -32768) out = -32768;
+            b.putShort(k, (short) out);
+        }
+    }
+
     @SuppressLint("MissingPermission")
     @Override
     public void run() {
@@ -109,6 +138,7 @@ final class AudioEncoder implements Runnable {
                                 n = 0;
                             }
                             if (n > 0) {
+                                applyGainAndLimiter(b, n);
                                 // peak level for the viewfinder meter (dBFS, both channels)
                                 int peak = 1;
                                 for (int k = 0; k + 1 < n; k += 2) {

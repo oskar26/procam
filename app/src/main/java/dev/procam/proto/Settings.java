@@ -8,13 +8,23 @@ import android.hardware.camera2.CaptureRequest;
  * Everything the user can change, persisted. Options that need a new camera / encoder setup
  * (resolution, aspect, frame rate, bitrate, codec) take effect through a pipeline restart;
  * the rest apply live.
+ *
+ * <p>Manual exposure / white balance / focus used to be preset indices only. Schema 3 stores
+ * continuous values (ISO, shutter nanoseconds, Kelvin, tint, focus dioptres) while keeping the
+ * old index fields for the legacy settings rows. {@link #syncLegacyControls()} maps an index
+ * changed by an old row to its continuous value, so both paths keep working during migration.
  */
 final class Settings {
+    static final int SCHEMA = 3;
+    /** Fallback manual ranges when a device does not report its own. */
+    static final int ISO_MIN = 25, ISO_MAX = 51200;
+
     static final String[] RES_NAMES = {"4K", "2.7K", "1080p", "720p"};
     static final int[] RES_W = {3840, 2704, 1920, 1280};   // 16:9 width
     static final int[] RES_H = {2160, 1520, 1080, 720};
     static final String[] ASPECT_NAMES = {"16:9", "17:9", "2:1", "2.39:1", "4:3", "1:1"};
-    static final int[] FPS = {24, 25, 30};
+    // 60 fps is offered only when DeviceSetup verifies the sensor and a 1080p-class encoder.
+    static final int[] FPS = {24, 25, 30, 60};
     static final String[] BITRATE_NAMES = {"Light", "Standard", "High"};
     static final double[] BITS_PER_PIXEL = {0.25, 0.5, 0.75};   // per frame; Standard = 100 Mbps at 4K24
     static final String[] CODEC_NAMES = {"Auto", "HEVC 10-bit", "H.264 8-bit"};
@@ -32,11 +42,15 @@ final class Settings {
             CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT, CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
             CaptureRequest.CONTROL_AWB_MODE_SHADE, CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT,
             CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT};
+    /** Nominal Kelvin shown/used for each legacy AWB preset (0 = Auto). */
+    static final int[] WB_PRESET_KELVIN = {5600, 5600, 6000, 7000, 3200, 4000};
     static final String[] FOCUS_NAMES = {"Auto", "∞", "2 m", "1 m", "0.5 m"};
     static final float[] FOCUS_DIOPTERS = {-1f, 0f, 0.5f, 1f, 2f};
     /** Video audio input, in the order the settings sheet can show it. */
     static final String[] AUDIO_SOURCE_NAMES = {"Auto", "Built-in", "Wired", "USB", "Bluetooth"};
     static final String[] AUDIO_SOURCE_IDS = {"auto", "builtin", "wired", "usb", "bluetooth"};
+    static final String[] AUDIO_GAIN_NAMES = {"-12 dB", "-6 dB", "0 dB", "+6 dB", "+12 dB"};
+    static final float[] AUDIO_GAIN_DB = {-12f, -6f, 0f, 6f, 12f};
 
     // restart-level
     int res, aspect, fps, bitrate = 1, codec;
@@ -46,19 +60,39 @@ final class Settings {
     // power
     boolean screenOffRecord = true;   // keep recording when the display turns off / app is backgrounded
     boolean batterySaver;             // fewer preview frames, no RAW stream behind the viewfinder
-    // manual exposure / color
+    // manual exposure / color (continuous values are the source of truth; indices are legacy)
     boolean manualExposure;
+    int isoValue = 400;
+    long shutterNs = 20_833_333L;
+    /** Shutter angle at the current fps; ns is the source of truth, this mirrors it for the UI. */
+    float shutterAngle = 180f;
+    /** True when the user last chose an angle: changing fps keeps that angle. */
+    boolean shutterAngleMode;
+    boolean shutterAngleView = true;
+    boolean manualWb;
+    int wbKelvin = 5600, wbTint;
+    boolean manualFocusOn;
+    float focusDiopters;
+    boolean manualIsoOn = true, manualShutterOn = true;
+    boolean peaking, zebra, clipping;
+    int zebraIre = 95, clipIre = 100;
+    // legacy index fields, kept for SettingsSheet compatibility and migration
     int manualIso = 2, manualShutter = 3, wb = 0, manualFocus = 0;
     int logProfile, gamut = -1, grain, flicker, denoise = 1;
     String camera = "";   // lens (camera id); "" = automatic (the main back camera)
     float zoom = 1f;      // CONTROL_ZOOM_RATIO, 1 = main lens
     /** capture path for the audio track: one of {@link #AUDIO_SOURCE_IDS}. */
     String audioSource = "auto";
+    /** Input gain in {@link #AUDIO_GAIN_DB}, applied before the encoder's soft limiter. */
+    int audioGain = 2;
 
     private final SharedPreferences prefs;
+    // snapshots so an index written by an old row can be noticed without confusing our own writes
+    private int seenIso, seenShutter, seenWb, seenFocus;
 
     Settings(Context c) {
         prefs = c.getSharedPreferences("procam", Context.MODE_PRIVATE);
+        int schema = prefs.getInt("schema", 1);
         res = clamp(prefs.getInt("res", 0), RES_NAMES.length);
         aspect = clamp(prefs.getInt("aspect", 0), ASPECT_NAMES.length);
         fps = clamp(prefs.getInt("fps", 0), FPS.length);
@@ -89,10 +123,72 @@ final class Settings {
         camera = prefs.getString("camera", "");
         zoom = prefs.getFloat("zoom", 1f);
         audioSource = normalizeAudioSource(prefs.getString("audioSource", "auto"));
+        audioGain = clamp(prefs.getInt("audioGain", 2), AUDIO_GAIN_NAMES.length);
+
+        // Continuous manual values, migrated from the old preset indices exactly once.
+        isoValue = prefs.getInt("isoValue", MANUAL_ISO[manualIso]);
+        shutterNs = prefs.getLong("shutterNs", MANUAL_SHUTTER_NS[manualShutter]);
+        shutterAngle = Math.max(0.5f, Math.min(360f,
+                prefs.getFloat("shutterAngle", shutterAngle(fpsValue()))));
+        shutterAngleMode = prefs.getBoolean("shutterAngleMode", false);
+        shutterAngleView = prefs.getBoolean("shutterAngleView", true);
+        manualWb = prefs.getBoolean("manualWb", prefs.getBoolean("manualWbOn", false));
+        wbKelvin = Math.max(2000, Math.min(10000, prefs.getInt("wbKelvin",
+                wb > 0 ? WB_PRESET_KELVIN[wb] : 5600)));
+        wbTint = Math.max(-100, Math.min(100, prefs.getInt("wbTint", 0)));
+        manualFocusOn = prefs.getBoolean("manualFocusOn", false);
+        manualIsoOn = prefs.getBoolean("manualIsoOn", true);
+        manualShutterOn = prefs.getBoolean("manualShutterOn", true);
+        float migratedFocus = FOCUS_DIOPTERS[manualFocus];
+        focusDiopters = Math.max(0f, prefs.getFloat("focusDiopters", Math.max(0f, migratedFocus)));
+        peaking = prefs.getBoolean("peaking", false);
+        zebra = prefs.getBoolean("zebra", false);
+        clipping = prefs.getBoolean("clipping", false);
+        zebraIre = clamp(prefs.getInt("zebraIre", 95), 101);
+        clipIre = clamp(prefs.getInt("clipIre", 100), 101);
+        clampManualValues();
+        seenIso = manualIso;
+        seenShutter = manualShutter;
+        seenWb = wb;
+        seenFocus = manualFocus;
+        if (schema < SCHEMA) writeMigrated(schema);
+    }
+
+    private void writeMigrated(int from) {
+        prefs.edit().putInt("schema", SCHEMA)
+                .putInt("isoValue", isoValue)
+                .putLong("shutterNs", shutterNs)
+                .putFloat("shutterAngle", shutterAngle)
+                .putBoolean("shutterAngleView", shutterAngleView)
+                .putBoolean("shutterAngleMode", shutterAngleMode)
+                .putBoolean("manualWb", manualWb)
+                .putInt("wbKelvin", wbKelvin)
+                .putInt("wbTint", wbTint)
+                .putBoolean("manualFocusOn", manualFocusOn)
+                .putFloat("focusDiopters", focusDiopters)
+                .putBoolean("peaking", peaking)
+                .putBoolean("zebra", zebra)
+                .putBoolean("clipping", clipping)
+                .putInt("zebraIre", zebraIre)
+                .putInt("clipIre", clipIre)
+                .apply();
+    }
+
+    private void clampManualValues() {
+        isoValue = Math.max(25, Math.min(51200, isoValue));
+        shutterNs = Math.max(1_000L, Math.min(1_000_000_000L, shutterNs));
+        shutterAngle = Float.isNaN(shutterAngle) || Float.isInfinite(shutterAngle)
+                ? 180f : Math.max(0.5f, Math.min(360f, shutterAngle));
+        wbKelvin = Math.max(2000, Math.min(10000, wbKelvin));
+        wbTint = Math.max(-100, Math.min(100, wbTint));
+        focusDiopters = Float.isNaN(focusDiopters) || Float.isInfinite(focusDiopters)
+                ? 0f : Math.max(0f, Math.min(10f, focusDiopters));
     }
 
     void save() {
-        prefs.edit().putInt("res", res).putInt("aspect", aspect).putInt("fps", fps).putInt("bitrate", bitrate)
+        shutterAngle = shutterAngle(fpsValue());
+        prefs.edit().putInt("schema", SCHEMA)
+                .putInt("res", res).putInt("aspect", aspect).putInt("fps", fps).putInt("bitrate", bitrate)
                 .putInt("codec", codec).putBoolean("log", log).putBoolean("nr", nr).putBoolean("eis", eis)
                 .putBoolean("tone", tone).putBoolean("film", filmShutter).putBoolean("live", live)
                 .putBoolean("monitor709", monitor709).putBoolean("grid", grid)
@@ -100,11 +196,119 @@ final class Settings {
                 .putInt("gamut", gamut).putInt("grain", grain).putInt("flicker", flicker)
                 .putInt("denoise", denoise)
                 .putBoolean("screenOffRecord", screenOffRecord).putBoolean("batterySaver", batterySaver)
-                .putBoolean("manualExposure", manualExposure).putInt("manualIso", manualIso)
-                .putInt("manualShutter", manualShutter).putInt("wb", wb).putInt("manualFocus", manualFocus)
+                .putBoolean("manualExposure", manualExposure)
+                .putInt("isoValue", isoValue).putLong("shutterNs", shutterNs)
+                .putBoolean("shutterAngleView", shutterAngleView)
+                .putBoolean("shutterAngleMode", shutterAngleMode)
+                .putBoolean("manualWb", manualWb)
+                .putBoolean("manualWbOn", manualWb)
+                .putInt("wbKelvin", wbKelvin).putInt("wbTint", wbTint)
+                .putBoolean("manualFocusOn", manualFocusOn).putFloat("focusDiopters", focusDiopters)
+                .putBoolean("manualIsoOn", manualIsoOn).putBoolean("manualShutterOn", manualShutterOn)
+                .putFloat("shutterAngle", shutterAngle(fpsValue()))
+                .putBoolean("peaking", peaking).putBoolean("zebra", zebra).putBoolean("clipping", clipping)
+                .putInt("zebraIre", zebraIre).putInt("clipIre", clipIre)
+                // legacy keys are still written so a downgrade keeps a usable preset selection
+                .putInt("manualIso", manualIso).putInt("manualShutter", manualShutter)
+                .putInt("wb", wb).putInt("manualFocus", manualFocus)
                 .putFloat("zoom", zoom)
                 .putString("camera", camera)
-                .putString("audioSource", audioSource).apply();
+                .putString("audioSource", audioSource)
+                .putInt("audioGain", audioGain).apply();
+    }
+
+    /**
+     * A legacy settings row changed an index directly. Map it to the continuous value so the
+     * viewfinder chips and the Engine see the change. Returns true if anything was picked up.
+     */
+    boolean syncLegacyControls() {
+        boolean changed = false;
+        if (manualIso != seenIso) {
+            seenIso = manualIso;
+            isoValue = MANUAL_ISO[clamp(manualIso, MANUAL_ISO.length)];
+            changed = true;
+        }
+        if (manualShutter != seenShutter) {
+            seenShutter = manualShutter;
+            shutterNs = MANUAL_SHUTTER_NS[clamp(manualShutter, MANUAL_SHUTTER_NS.length)];
+            shutterAngleMode = false;
+            changed = true;
+        }
+        if (wb != seenWb) {
+            seenWb = wb;
+            manualWb = false;
+            wbKelvin = WB_PRESET_KELVIN[clamp(wb, WB_PRESET_KELVIN.length)];
+            changed = true;
+        }
+        if (manualFocus != seenFocus) {
+            seenFocus = manualFocus;
+            float d = FOCUS_DIOPTERS[clamp(manualFocus, FOCUS_DIOPTERS.length)];
+            manualFocusOn = d >= 0f;
+            if (d >= 0f) focusDiopters = d;
+            changed = true;
+        }
+        if (changed) clampManualValues();
+        return changed;
+    }
+
+    // ------------------------------------------------------------------ manual helpers
+
+    void setIsoValue(int iso) {
+        isoValue = Math.max(25, Math.min(51200, iso));
+    }
+
+    void setShutterNs(long ns) {
+        shutterNs = Math.max(1_000L, Math.min(1_000_000_000L, ns));
+        shutterAngleMode = false;
+        shutterAngle = shutterAngle(fpsValue());
+    }
+
+    void setShutterAngle(float degrees, int fps) {
+        if (Float.isNaN(degrees) || Float.isInfinite(degrees)) return;
+        float a = Math.max(0.5f, Math.min(360f, degrees));
+        shutterAngle = a;
+        shutterAngleMode = true;
+        shutterNs = Math.max(1_000L, Math.round(a / 360.0 * 1e9 / Math.max(1, fps)));
+    }
+
+    void setShutterAngle(float degrees) {
+        setShutterAngle(degrees, fpsValue());
+    }
+
+    void setWhiteBalance(int kelvin, int tint) {
+        wbKelvin = clampKelvin(kelvin);
+        wbTint = clampTint(tint);
+    }
+
+    static int clampKelvin(int kelvin) {
+        return Math.max(2000, Math.min(10000, kelvin));
+    }
+
+    static int clampTint(int tint) {
+        return Math.max(-100, Math.min(100, tint));
+    }
+
+    void setFocusDiopters(float d) {
+        if (Float.isNaN(d) || Float.isInfinite(d)) return;
+        focusDiopters = Math.max(0f, Math.min(10f, d));
+    }
+
+    /** Manual shutter, capped to the frame time so the sensor never runs slower than the stream. */
+    long manualShutterNs() {
+        return manualShutterNs(fpsValue());
+    }
+
+    long manualShutterNs(int framesPerSecond) {
+        if (shutterAngleMode) {
+            long fromAngle = Math.round(shutterAngle / 360.0 * 1e9 / Math.max(1, framesPerSecond));
+            return Math.min(fromAngle, 1_000_000_000L / Math.max(1, framesPerSecond));
+        }
+        return Math.min(shutterNs, 1_000_000_000L / Math.max(1, framesPerSecond));
+    }
+
+    float shutterAngle(int framesPerSecond) {
+        if (shutterAngleMode) return shutterAngle;
+        return manualShutterNs(framesPerSecond) * 360f * Math.max(1, framesPerSecond) / 1e9f;
     }
 
     /** Accept a persisted/UI value only if it is one of the known source ids. */
@@ -146,6 +350,10 @@ final class Settings {
         return audioSourceLabel(audioSource);
     }
 
+    float audioGainDb() {
+        return AUDIO_GAIN_DB[audioGain];
+    }
+
     private static int clamp(int v, int n) {
         return Math.max(0, Math.min(n - 1, v));
     }
@@ -177,11 +385,6 @@ final class Settings {
 
     int fpsValue() {
         return FPS[fps];
-    }
-
-    /** Manual shutter, capped to the frame time so the sensor never runs slower than the stream. */
-    long manualShutterNs() {
-        return Math.min(MANUAL_SHUTTER_NS[manualShutter], 1_000_000_000L / fpsValue());
     }
 
     ColorSpaces.Profile profile() {

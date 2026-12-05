@@ -82,8 +82,14 @@ final class Engine {
     static volatile boolean manualExposure;
     static volatile int manualIso = 400;
     static volatile long manualShutterNs = 16_666_667L;
+    static volatile float manualShutterAngle = 180f;
     static volatile int manualWbMode = -1;          // CaptureRequest.CONTROL_AWB_MODE_*, -1 = auto
+    static volatile boolean manualWbOn;             // continuous Kelvin/tint takes over
+    static volatile int manualWbKelvin = 5600;
+    static volatile int manualWbTint;
     static volatile float manualFocusDiopters = -1; // 0 = infinity, -1 = auto focus
+    static volatile float lastAfFocusDiopters = -1;  // last lens position while AF was in charge
+    static volatile boolean manualIsoOn = true, manualShutterOn = true;
     static boolean eis = true;               // gyro stabilization while recording
     static float eisZoom = 1.20f;            // fixed crop that buys stabilization margin
     // Fixed crop + per-axis soft limit (offline-tuned): no zoom "breathing". The dynamic crop
@@ -147,7 +153,7 @@ final class Engine {
     private byte[] planeCopy = new byte[0];   // bulk copy of one plane (per-byte get() is slow)
 
     // Camera
-    private DeviceSetup setup;
+    private volatile DeviceSetup setup;
     private CameraDevice device;
     private ImageReader reader;
     private ImageReader ispReader;
@@ -168,8 +174,32 @@ final class Engine {
     private int lookaheadFrames;
     private boolean skewWarned;
     // Zoom (logical camera: the HAL picks the physical lens)
-    private float zoom = 1f, zoomMin = 1f, zoomMax = 1f;
+    private volatile float zoom = 1f, zoomMin = 1f, zoomMax = 1f;
     private boolean zoomSupported;
+    // Manual-control device limits, filled from DeviceSetup when a camera opens.
+    private volatile int isoMin = 50, isoMax = 12800;
+    private volatile long exposureMinNs = 1_000L, exposureMaxNs = 1_000_000_000L;
+    private volatile float maxFocusDiopters = 10f;        // LENS_INFO_MINIMUM_FOCUS_DISTANCE
+    private volatile boolean manualSensorCap, manualPostCap, manualWbCap, manualFocusCap;
+    private int[] awbModes;
+    private volatile float[] manualWbTransform;  // cached camera->sRGB, for CCT/tint -> camera neutral
+    private volatile boolean manualStateLoaded;
+    private volatile boolean manualStateTouched;
+    private volatile boolean manualShutterAngleMode;
+    private volatile String requestedLensId;
+    private volatile boolean lensSwitchInProgress;
+    private volatile int lensSwitchSeq;
+    private volatile int cameraGeneration;
+    private int manualLogCounter;
+    private long lastWbWarn;
+    private boolean manualNoSensorWarned;
+    // Preview analysis for peaking / zebra from the existing ISP luma stream (no extra stream).
+    private volatile boolean previewAnalyzerEnabled = true;
+    private volatile int peakingThreshold = 24;   // gradient in 8-bit luma units
+    private volatile float zebraHighIre = 95f, zebraLowIre = -1f;
+    private volatile PreviewAnalysis previewAnalysis;
+    private int analysisCall;
+    private static final int ANALYSIS_W = 160;
     private static final class Pending {
         final Image img;
         final long ts;
@@ -344,25 +374,725 @@ final class Engine {
 
     /** Zoom ratio of the logical camera (0.6 = ultra-wide, 1 = main, >1 = tele / digital). */
     void setZoom(float z) {
-        if (setup == null) {   // called between engines: the value is clamped when the camera opens
-            zoom = z;
-            return;
-        }
-        gl.post(() -> {
-            float nz = Math.max(zoomMin, Math.min(zoomMax, z));
-            if (Math.abs(nz - zoom) < 0.001f) return;
-            zoom = nz;
-            if (session != null) streamRaw(rawActive());
-        });
+        setZoomRatio(z);
     }
 
-    float zoom() {
+    /**
+     * Applies a zoom ratio to the running repeating request now (CONTROL_ZOOM_RATIO), clamped
+     * to this camera's advertised range. A value set before the camera opens is kept and
+     * clamped/used by the first request. Never silently ignored: every call is logged with
+     * requested and applied values.
+     */
+    void setZoomRatio(float ratio) {
+        if (Float.isNaN(ratio) || Float.isInfinite(ratio)) {
+            Log.w(TAG, "zoom request rejected: " + ratio);
+            return;
+        }
+        if (setup == null) {
+            zoom = ratio;   // called between engines / before openCamera: clamped when the camera opens
+            Log.i(TAG, String.format(Locale.US,
+                    "zoom request from api: %.3f kept until the camera opens (range unknown)", ratio));
+            return;
+        }
+        if (lensSwitchInProgress) {
+            // The new camera's range is not known yet; the queued apply clamps after it opens.
+            zoom = ratio;
+            Log.i(TAG, String.format(Locale.US,
+                    "zoom request from api: %.3f queued until the lens switch finishes", ratio));
+            gl.post(() -> applyZoom(ratio, "api"));
+            return;
+        }
+        // Snap only a tiny slider/spring error onto an advertised optical stop (2.57 -> 2.6),
+        // which is what makes the HAL select the tele lens; wider digital zoom is untouched.
+        zoom = snapToZoomPreset(Math.max(zoomMin, Math.min(zoomMax, ratio)), 0.05f);
+        gl.post(() -> applyZoom(ratio, "api"));
+    }
+
+    private void applyZoom(float requested, String source) {
+        if (Float.isNaN(requested) || Float.isInfinite(requested)) {
+            Log.w(TAG, "zoom request from " + source + " rejected: " + requested);
+            return;
+        }
+        if (setup == null) {
+            zoom = requested;   // clamped by openCamera once the device range is known
+            Log.i(TAG, String.format(Locale.US,
+                    "zoom request from %s: %.3f kept until the camera opens (range unknown)",
+                    source, requested));
+            return;
+        }
+        float lo = zoomMin, hi = zoomMax;
+        float applied = Math.max(lo, Math.min(hi, requested));
+        float snapped = snapToZoomPreset(applied, 0.05f);
+        if (Math.abs(snapped - applied) > 0.0001f) {
+            Log.i(TAG, String.format(Locale.US,
+                    "zoom request from %s: %.3f snapped to optical stop %.3f", source, applied, snapped));
+            applied = snapped;
+        }
+        zoom = applied;
+        if (!zoomSupported) {
+            Log.w(TAG, String.format(Locale.US,
+                    "zoom request from %s: %.3f -> %.3f but CONTROL_ZOOM_RATIO is not supported by camera %s",
+                    source, requested, applied, setup.cameraId));
+        } else {
+            Log.i(TAG, String.format(Locale.US,
+                    "zoom request from %s: requested %.3f applied %.3f (range %.2f..%.2f camera=%s)",
+                    source, requested, applied, zoomMin, zoomMax, setup.cameraId));
+        }
+        if (session != null) streamRaw(rawActive());
+        else Log.i(TAG, "zoom " + applied + " queued: session not configured yet");
+    }
+
+    /** Applied zoom ratio (what the repeating request carries). */
+    float zoomRatio() {
         return zoom;
+    }
+
+    /** Tells the RAW crop which optical lens stop the logical camera is on (virtual ids). */
+    void setOpticalLens(String lensId) {
+        requestedLensId = lensId;
+    }
+
+    /** Closest stored optical stop within tolerance (default 0.081: lens-id rounding). */
+    private float snapToZoomPreset(float ratio) {
+        return snapToZoomPreset(ratio, 0.081f);
+    }
+
+    private float snapToZoomPreset(float ratio, float tolerance) {
+        if (setup == null) return ratio;
+        float best = ratio, bestDiff = tolerance;
+        for (DeviceSetup.ZoomPreset p : setup.zoomPresets) {
+            float d = Math.abs(p.ratio - ratio);
+            if (d < bestDiff) {
+                bestDiff = d;
+                best = p.ratio;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Digital part of the zoom for the RAW path. The RAW stream is the sensor's full frame, so
+     * a logical camera that already switched to an optical lens must not be cropped by the
+     * whole ratio again: crop only what is beyond that lens's optical stop.
+     */
+    private float rawZoom() {
+        float optical = 1f;
+        String lens = requestedLensId;
+        if (lens != null) {
+            float lensOptical = Math.max(0.1f, DeviceSetup.lensZoom(lens));
+            if (lensOptical <= zoom + 0.001f) optical = lensOptical;
+        }
+        if (setup != null) {
+            for (DeviceSetup.ZoomPreset p : setup.zoomPresets) {
+                if (p.ratio <= zoom + 0.001f && p.ratio > optical) optical = p.ratio;
+            }
+        }
+        return Math.max(1f, zoom / Math.max(0.1f, optical));
+    }
+
+    float zoomMin() {
+        return zoomMin;
+    }
+
+    float zoomMax() {
+        return zoomMax;
+    }
+
+    boolean zoomSupported() {
+        return zoomSupported;
+    }
+
+    /**
+     * Switches to a lens / camera id from {@link DeviceSetup#lenses}. A virtual lens on the
+     * camera that is already open (including a hidden logical camera over the same physical
+     * lenses) just applies its zoom ratio; a different camera is torn down and reopened in
+     * place, keeping zoom and all manual settings. Returns false when the request cannot be
+     * attempted (recording, another switch running); the actual result is reported through
+     * {@link Listener#onLensSwitch}.
+     */
+    boolean switchLens(String cameraId) {
+        return beginLensSwitch(cameraId);
+    }
+
+    boolean beginLensSwitch(String cameraId) {
+        if (cameraId == null || cameraId.isEmpty()) {
+            Log.w(TAG, "lens switch rejected: empty id");
+            reportLens(cameraId, false, "empty camera id");
+            return false;
+        }
+        if (released) {
+            Log.w(TAG, "lens switch rejected: engine released");
+            reportLens(cameraId, false, "engine released");
+            return false;
+        }
+        if (recording || startRequested) {
+            Log.w(TAG, "lens switch rejected while recording/starting: " + cameraId);
+            reportLens(cameraId, false, "cannot switch lenses while recording");
+            return false;
+        }
+        if (lensSwitchInProgress) {
+            Log.w(TAG, "lens switch already running, ignoring " + cameraId);
+            reportLens(cameraId, false, "another lens switch is running");
+            return false;
+        }
+        requestedLensId = cameraId;
+        final String base = DeviceSetup.baseCameraId(cameraId);
+        float lensZoom = DeviceSetup.lensZoom(cameraId);
+        if (setup != null) lensZoom = snapToZoomPreset(lensZoom);
+        final float applyLensZoom = lensZoom;
+        if (setup != null && sameLogicalCamera(base) && !zoomSupported && lensZoom > 1.001f) {
+            Log.w(TAG, "lens switch rejected: camera " + setup.cameraId
+                    + " has no CONTROL_ZOOM_RATIO for " + cameraId);
+            reportLens(cameraId, false, "camera has no zoom control for this lens");
+            return false;
+        }
+        if (setup != null && sameLogicalCamera(base)
+                && (zoomSupported || lensZoom <= 1.001f)) {
+            Log.i(TAG, "lens switch without restart: " + cameraId + " on camera " + setup.cameraId
+                    + " -> zoom " + lensZoom);
+            gl.post(() -> {
+                applyZoom(applyLensZoom, "lens " + cameraId);
+                reportLens(cameraId, true, "same logical camera; zoom applied without restart");
+            });
+            return true;
+        }
+        lensSwitchInProgress = true;
+        final int seq = ++lensSwitchSeq;
+        Log.i(TAG, "lens switch begin: " + cameraId + " (base " + base + ", current "
+                + (setup == null ? "none" : setup.cameraId) + ")");
+        gl.post(() -> restartForLens(cameraId));
+        gl.postDelayed(() -> {
+            if (lensSwitchInProgress && lensSwitchSeq == seq) {
+                lensSwitchInProgress = false;
+                Log.w(TAG, "lens switch timed out: " + cameraId);
+                reportLens(cameraId, false, "lens switch timed out");
+            }
+        }, 12000);
+        return true;
+    }
+
+    /** True when the requested logical camera is the one that is open (hidden ids included). */
+    private boolean sameLogicalCamera(String requestedBase) {
+        if (setup == null || requestedBase == null) return false;
+        if (requestedBase.equals(setup.cameraId)) return true;
+        try {
+            CameraManager cm = context.getSystemService(CameraManager.class);
+            CameraCharacteristics a = cm.getCameraCharacteristics(requestedBase);
+            java.util.Set<String> pa = a.getPhysicalCameraIds();
+            java.util.Set<String> pb = setup.chars.getPhysicalCameraIds();
+            return !pa.isEmpty() && pa.equals(pb);
+        } catch (Exception e) {
+            Log.w(TAG, "same logical camera check failed for " + requestedBase + ": " + e);
+            return false;
+        }
+    }
+
+    private void reportLens(String cameraId, boolean success, String detail) {
+        Listener l = listener;
+        if (l != null) l.onLensSwitch(cameraId, success, detail);
+    }
+
+    String currentCameraId() {
+        return setup == null ? null : setup.cameraId;
+    }
+
+    String requestedLensId() {
+        return requestedLensId;
+    }
+
+    boolean isLensSwitchInProgress() {
+        return lensSwitchInProgress;
+    }
+
+    /** True when this camera can run AE_MODE_OFF with manual sensitivity/exposure. */
+    boolean supportsManualExposure() {
+        return manualSensorCap;
+    }
+
+    int minIso() {
+        return isoMin;
+    }
+
+    int maxIso() {
+        return isoMax;
+    }
+
+    long minExposureNs() {
+        return exposureMinNs;
+    }
+
+    long maxExposureNs() {
+        return Math.min(exposureMaxNs, 1_000_000_000L / currentFps());
+    }
+
+    float minFocusDiopters() {
+        return 0f;
+    }
+
+    float maxFocusDiopters() {
+        return maxFocusDiopters;
+    }
+
+    float lastAutoFocusDiopters() {
+        return lastAfFocusDiopters;
     }
 
     /** Rebuilds the repeating request after a live manual control changed. */
     void refreshRequest() {
         gl.post(() -> streamRaw(rawActive()));
+    }
+
+    // ---------------------------------------------------------------- continuous manual controls
+
+    private int currentFps() {
+        return setup != null ? setup.fps : Math.max(1, DeviceSetup.targetFps);
+    }
+
+    /** Master manual exposure switch: AE_MODE_OFF with the continuous ISO/shutter values. */
+    void setManualExposure(boolean on) {
+        manualStateTouched = true;
+        manualExposure = on;
+        if (on) {
+            manualIso = setup == null ? Math.max(1, manualIso) : clamp(manualIso, isoMin, isoMax);
+            manualShutterNs = requestShutterNs(manualShutterNs);
+        }
+        Log.i(TAG, "manual exposure " + (on ? "ON" : "OFF") + ": ISO " + manualIso
+                + " shutter " + manualShutterNs + "ns (" + String.format(Locale.US, "%.1f", manualShutterAngle) + " deg)");
+        refreshRequest();
+    }
+
+    /**
+     * Continuous ISO with AE_MODE_OFF. Clamped to SENSOR_INFO_SENSITIVITY_RANGE; the applied
+     * value is logged. Enables manual exposure (the shutter is its partner value).
+     */
+    void setManualIso(int iso) {
+        manualStateTouched = true;
+        int requested = iso;
+        int applied = setup == null ? Math.max(1, iso) : clamp(iso, isoMin, isoMax);
+        manualIso = applied;
+        manualIsoOn = true;
+        manualExposure = true;
+        if (setup == null) {
+            Log.i(TAG, "manual ISO queued: request " + requested + " -> " + applied
+                    + " (device range known when the camera opens)");
+        } else {
+            Log.i(TAG, "manual ISO: request " + requested + " -> applied " + applied
+                    + " (range " + isoMin + ".." + isoMax + ", camera " + setup.cameraId + ")");
+            if (!manualSensorCap) Log.w(TAG, "camera " + setup.cameraId
+                    + " has no MANUAL_SENSOR capability; ISO value cannot be applied");
+        }
+        refreshRequest();
+    }
+
+    /** UI rails often hand a float ISO; the sensor value is integral. */
+    void setManualIso(float iso) {
+        setManualIso(Math.round(iso));
+    }
+
+    /** Continuous shutter in nanoseconds; capped at one frame (1e9 / fps) and the sensor range. */
+    void setManualShutterNs(long requestedNs) {
+        manualStateTouched = true;
+        manualShutterAngleMode = false;
+        long applied = requestShutterNs(requestedNs);
+        manualShutterNs = applied;
+        manualShutterAngle = nsToAngle(applied);
+        manualShutterOn = true;
+        manualExposure = true;
+        Log.i(TAG, String.format(Locale.US,
+                "manual shutter: request %.3f ms -> applied %.3f ms (%.1f deg at %d fps, range %.3f..%.3f ms)",
+                requestedNs / 1e6, applied / 1e6, manualShutterAngle, currentFps(),
+                exposureMinNs / 1e6, maxExposureNs() / 1e6));
+        if (setup != null && !manualSensorCap) Log.w(TAG, "camera " + setup.cameraId
+                + " has no MANUAL_SENSOR capability; shutter value cannot be applied");
+        refreshRequest();
+    }
+
+    /**
+     * Continuous shutter as an angle (180 = half the frame time), linked to the current stream
+     * fps and capped at 1e9/fps. The ns value is derived and kept in sync.
+     */
+    void setShutterAngle(float degrees) {
+        manualStateTouched = true;
+        if (Float.isNaN(degrees) || Float.isInfinite(degrees)) {
+            Log.w(TAG, "shutter angle rejected: " + degrees);
+            return;
+        }
+        manualShutterAngleMode = true;
+        float angle = Math.max(0.1f, Math.min(360f, degrees));
+        long requestedNs = Math.round(angle * 1_000_000_000.0 / 360.0 / currentFps());
+        long applied = requestShutterNs(requestedNs);
+        manualShutterAngle = nsToAngle(applied);
+        manualShutterNs = applied;
+        manualShutterOn = true;
+        manualExposure = true;
+        Log.i(TAG, String.format(Locale.US,
+                "shutter angle: request %.1f deg -> %.3f ms at %d fps (applied %.1f deg, cap %.3f ms)",
+                degrees, requestedNs / 1e6, currentFps(), nsToAngle(applied), 1e9 / currentFps() / 1e6));
+        refreshRequest();
+    }
+
+    long manualShutterNs() {
+        return manualShutterNs;
+    }
+
+    float shutterAngle() {
+        return manualShutterAngle;
+    }
+
+    int manualIso() {
+        return manualIso;
+    }
+
+    /** Alias for the continuous sensitivity the request carries (AE_MODE_OFF). */
+    int sensorSensitivity() {
+        return manualIso;
+    }
+
+    /** Alias for the continuous exposure time the request carries. */
+    long exposureNs() {
+        return manualShutterNs;
+    }
+
+    /** AE_MODE_OFF is only possible on a MANUAL_SENSOR camera. */
+    boolean manualExposureEnabled() {
+        return manualExposure;
+    }
+
+    boolean supportsManualWhiteBalance() {
+        return manualWbCap;
+    }
+
+    boolean supportsManualFocus() {
+        return manualFocusCap;
+    }
+
+    /**
+     * Continuous white balance. For the ISP viewfinder the request uses AWB_MODE_OFF and, where
+     * the camera supports MANUAL_POST_PROCESSING, COLOR_CORRECTION_GAINS derived from the target
+     * white point. The RAW path calls {@link #manualWhiteBalanceNeutral(TotalCaptureResult)} so
+     * ColorMath sees the same target instead of the HAL's as-shot neutral.
+     *
+     * @param kelvin 2000..10000 K (clamped)
+     * @param tint   -100..100; positive adds magenta, negative adds green
+     */
+    void setManualWhiteBalance(int kelvin, int tint) {
+        manualStateTouched = true;
+        manualWbKelvin = Settings.clampKelvin(kelvin);
+        manualWbTint = Settings.clampTint(tint);
+        manualWbOn = true;
+        TotalCaptureResult r = latestResult;
+        if (r != null) {
+            ColorSpaceTransform t = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
+            if (t != null) {
+                float[] m = ColorMath.toArray(t);
+                if (m != null && !nearIdentity(m)) manualWbTransform = m;
+            }
+        }
+        float[] neutral = manualWhiteBalanceNeutral(latestResult);
+        Log.i(TAG, String.format(Locale.US,
+                "manual WB: request %dK/%d -> applied %dK/%d neutral %.3f %.3f %.3f (awbOff=%b gains=%b)",
+                kelvin, tint, manualWbKelvin, manualWbTint, neutral[0], neutral[1], neutral[2],
+                manualWbCap, manualPostCap));
+        if (setup != null && !manualWbCap) Log.w(TAG, "camera " + setup.cameraId
+                + " does not offer AWB_MODE_OFF; RAW neutral is still used, ISP preview uses the nearest preset");
+        refreshRequest();
+    }
+
+    void setManualWhiteBalanceEnabled(boolean on) {
+        manualStateTouched = true;
+        manualWbOn = on;
+        if (!on) manualWbMode = -1;   // "Off" means AUTO, not the last fixed preset
+        Log.i(TAG, "manual WB " + (on ? "ON " + manualWbKelvin + "K tint " + manualWbTint : "OFF (auto)"));
+        refreshRequest();
+    }
+
+    /** Kelvin-only rail update; keeps the current tint. */
+    void setManualKelvin(int kelvin) {
+        setManualWhiteBalance(kelvin, manualWbTint);
+    }
+
+    /** Tint-only update; keeps the current Kelvin. */
+    void setManualTint(int tint) {
+        setManualWhiteBalance(manualWbKelvin, tint);
+    }
+
+    boolean manualWhiteBalanceEnabled() {
+        return manualWbOn;
+    }
+
+    int whiteBalanceKelvin() {
+        return manualWbKelvin;
+    }
+
+    int whiteBalanceTint() {
+        return manualWbTint;
+    }
+
+    /**
+     * Neutral for the RAW path (camera RGB of the target white), using the camera's own
+     * camera->sRGB transform when one is available. This is the hook a ColorMath helper would
+     * replace; the existing ColorMath.ambienceTint/mul/inverse helpers are used here because
+     * ColorMath.java is outside this change's file set.
+     */
+    float[] manualWhiteBalanceNeutral(TotalCaptureResult res) {
+        float[] srgb = cctTintToNeutral(manualWbKelvin, manualWbTint);
+        float[] ccm = manualWbTransform;
+        if (res != null) {
+            ColorSpaceTransform t = res.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
+            if (t != null) {
+                float[] m = ColorMath.toArray(t);
+                if (m != null && !nearIdentity(m)) ccm = m;
+            }
+        }
+        if (ccm != null && ccm.length == 9) {
+            float[] cam = ColorMath.mul(ColorMath.inverse(ccm), srgb);
+            if (cam[0] > 0 && cam[1] > 0 && cam[2] > 0
+                    && !Float.isNaN(cam[0] + cam[1] + cam[2]) && !Float.isInfinite(cam[0] + cam[1] + cam[2])) {
+                return new float[]{cam[0] / cam[1], 1f, cam[2] / cam[1]};
+            }
+        }
+        return srgb;   // no usable calibration: a documented sRGB approximation
+    }
+
+    /** Public hook for a future ColorMath.cctTintToNeutral wiring: the current RAW neutral. */
+    float[] neutralForColorMath() {
+        return manualWhiteBalanceNeutral(latestResult);
+    }
+
+    /** Closest fixed AWB mode for a Kelvin target when AWB_OFF + gains is not available. */
+    private static int awbPresetForKelvin(int kelvin) {
+        if (kelvin < 3800) return CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT;
+        if (kelvin < 5000) return CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT;
+        if (kelvin < 6200) return CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT;
+        if (kelvin < 7000) return CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT;
+        return CaptureRequest.CONTROL_AWB_MODE_SHADE;
+    }
+
+    /** float[9] (camera->sRGB) -> the Camera2 transform type. */
+    private static ColorSpaceTransform toTransform(float[] m) {
+        Rational[] r = new Rational[9];
+        for (int i = 0; i < 9; i++) {
+            long num = Math.round(m[i] * 100_000.0);
+            r[i] = new Rational((int) num, 100_000);
+        }
+        return new ColorSpaceTransform(r);
+    }
+
+    /**
+     * CCT/tint -> a D65-referenced linear-sRGB white (Y = 1). Positive tint adds magenta.
+     * Kept in the Engine as the hook for a future {@code ColorMath.cctTintToNeutral}; it uses
+     * the existing ColorMath Planckian helper.
+     */
+    static float[] cctTintToNeutral(int kelvin, int tint) {
+        float[] g = ColorMath.ambienceTint(kelvin, 1f, 1f);
+        float t = Math.max(-100, Math.min(100, tint));
+        float green = 1f - t / 200f;   // +100 = strong magenta, -100 = strong green
+        float[] n = {g[0], g[1] * green, g[2]};
+        float y = 0.2126f * n[0] + 0.7152f * n[1] + 0.0722f * n[2];
+        if (y > 1e-6f) for (int i = 0; i < 3; i++) n[i] /= y;
+        return n;
+    }
+
+    /**
+     * Continuous manual focus in diopters (0 = infinity, 1 = 1 m, 2 = 0.5 m). Clamped to
+     * [0, LENS_INFO_MINIMUM_FOCUS_DISTANCE], AF_MODE_OFF. A negative value means "take the last
+     * AF position", which is how the lens is kept where it was when switching to MF.
+     */
+    void setManualFocus(float diopters) {
+        manualStateTouched = true;
+        if (Float.isNaN(diopters) || Float.isInfinite(diopters)) {
+            Log.w(TAG, "manual focus rejected: " + diopters);
+            return;
+        }
+        float requested = diopters;
+        if (setup != null && !manualFocusCap) {
+            manualFocusDiopters = -1f;
+            Log.w(TAG, "manual focus rejected: camera " + setup.cameraId
+                    + " has no usable AF_MODE_OFF / focus range");
+            refreshRequest();
+            return;
+        }
+        float d = diopters < 0
+                ? (lastAfFocusDiopters >= 0 ? lastAfFocusDiopters : 0f)
+                : diopters;
+        d = Math.max(0f, Math.min(maxFocusDiopters, d));
+        manualFocusDiopters = d;
+        Log.i(TAG, String.format(Locale.US,
+                "manual focus: request %.3f D -> applied %.3f D (range 0..%.3f D, AF_MODE_OFF)",
+                requested, d, maxFocusDiopters));
+        refreshRequest();
+    }
+
+    /** Back to continuous autofocus; the next request uses AF_MODE_CONTINUOUS_VIDEO. */
+    void setManualFocusAuto() {
+        manualStateTouched = true;
+        manualFocusDiopters = -1f;
+        Log.i(TAG, "manual focus OFF (continuous AF)");
+        refreshRequest();
+    }
+
+    /** Alias used by the manual-focus rail. */
+    void setManualFocusDiopters(float diopters) {
+        setManualFocus(diopters);
+    }
+
+    void setManualFocusEnabled(boolean on) {
+        if (on) setManualFocus(manualFocusDiopters < 0 ? -1f : manualFocusDiopters);
+        else setManualFocusAuto();
+    }
+
+    float focusDiopters() {
+        if (manualFocusDiopters >= 0) return manualFocusDiopters;
+        return lastAfFocusDiopters;
+    }
+
+    float requestedFocusDiopters() {
+        return manualFocusDiopters;
+    }
+
+    boolean manualFocusEnabled() {
+        return manualFocusDiopters >= 0;
+    }
+
+    private long clampShutterNs(long ns) {
+        long frame = 1_000_000_000L / Math.max(1, currentFps());
+        long hi = Math.min(exposureMaxNs, frame);
+        long lo = Math.max(1_000L, exposureMinNs);
+        if (hi < lo) hi = lo;
+        return Math.max(lo, Math.min(hi, ns));
+    }
+
+    /** Before the camera is open only the frame cap is known; the sensor range applies on open. */
+    private long requestShutterNs(long ns) {
+        if (setup == null) {
+            long frame = 1_000_000_000L / Math.max(1, currentFps());
+            return Math.max(1L, Math.min(frame, ns));
+        }
+        return clampShutterNs(ns);
+    }
+
+    private float nsToAngle(long ns) {
+        return (float) (ns * 360.0 * currentFps() / 1e9);
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    // ---------------------------------------------------------------- preview analysis
+
+    /**
+     * Tiny luma-derived analysis of the existing ISP stream, for a peaking / zebra overlay.
+     * No extra camera stream, no encoder work. Arrays are reused in place; {@link #version}
+     * lets a drawer detect a new field.
+     */
+    static final class PreviewAnalysis {
+        static final int ZEBRA_HIGH = 1, ZEBRA_LOW = 2;
+        final int width, height;
+        final byte[] luma;       // 0..255
+        final byte[] peaking;    // 0..255 gradient magnitude (UI thresholds it)
+        final byte[] peakingMask; // gradient where it passes Engine.peakingThreshold, else 0
+        final byte[] zebra;      // bit 1 = above high IRE, bit 2 = below low IRE
+        volatile long timestampNs;
+        volatile int version;
+        volatile float zebraHighIre, zebraLowIre;
+
+        PreviewAnalysis(int width, int height) {
+            this.width = width;
+            this.height = height;
+            luma = new byte[width * height];
+            peaking = new byte[width * height];
+            peakingMask = new byte[width * height];
+            zebra = new byte[width * height];
+        }
+    }
+
+    PreviewAnalysis previewAnalysis() {
+        return previewAnalysis;
+    }
+
+    void setPreviewAnalyzerEnabled(boolean on) {
+        previewAnalyzerEnabled = on;
+        if (!on) previewAnalysis = null;
+        Log.i(TAG, "preview analyzer " + (on ? "ON" : "OFF"));
+    }
+
+    void setPeakingThreshold(int gradient) {
+        peakingThreshold = Math.max(0, Math.min(255, gradient));
+        Log.i(TAG, "peaking threshold " + peakingThreshold + (peakingThreshold >= 255 ? " (off)" : ""));
+    }
+
+    /** Zebra thresholds in IRE (0..109); low < 0 disables the shadow zebra. */
+    void setZebraThresholds(float highIre, float lowIre) {
+        zebraHighIre = highIre < 0f || highIre >= 109f ? -1f : Math.min(109f, highIre);
+        zebraLowIre = lowIre < 0 ? -1f : Math.max(0f, Math.min(109f, lowIre));
+        PreviewAnalysis a = previewAnalysis;
+        if (a != null) {
+            a.zebraHighIre = zebraHighIre;
+            a.zebraLowIre = zebraLowIre;
+        }
+        Log.i(TAG, "zebra high " + zebraHighIre + " IRE low " + zebraLowIre + " IRE");
+    }
+
+    int peakingThreshold() {
+        return peakingThreshold;
+    }
+
+    /** ISP luma -> the small luma/peaking/zebra field (runs on the existing gl thread). */
+    private void analyzeIsp(Image img) {
+        if (!previewAnalyzerEnabled || setup == null) return;
+        Image.Plane y = img.getPlanes()[0];
+        ByteBuffer yb = y.getBuffer();
+        int iw = img.getWidth(), ih = img.getHeight();
+        int rs = y.getRowStride(), ps = y.getPixelStride();
+        PreviewAnalysis a = previewAnalysis;
+        int ah = Math.max(2, (int) Math.round((double) ANALYSIS_W * ih / iw) & ~1);
+        if (a == null || a.width != ANALYSIS_W || a.height != ah) {
+            a = new PreviewAnalysis(ANALYSIS_W, ah);
+            a.zebraHighIre = zebraHighIre;
+            a.zebraLowIre = zebraLowIre;
+            previewAnalysis = a;
+        }
+        int w = a.width, h = a.height;
+        byte[] luma = a.luma, peak = a.peaking, mask = a.peakingMask, zb = a.zebra;
+        for (int j = 0; j < h; j++) {
+            int sy = Math.min(ih - 1, (int) ((long) j * ih / h));
+            int row = sy * rs;
+            for (int i = 0; i < w; i++) {
+                int sx = Math.min(iw - 1, (int) ((long) i * iw / w));
+                luma[j * w + i] = (byte) (yb.get(row + sx * ps) & 255);
+            }
+        }
+        int high = a.zebraHighIre < 0 ? 256 : ireToLuma(a.zebraHighIre);
+        int low = a.zebraLowIre < 0 ? -1 : ireToLuma(a.zebraLowIre);
+        for (int j = 0; j < h; j++) {
+            for (int i = 0; i < w; i++) {
+                int k = j * w + i;
+                int l = luma[k] & 255;
+                int lx = luma[j * w + Math.max(0, i - 1)] & 255;
+                int rx = luma[j * w + Math.min(w - 1, i + 1)] & 255;
+                int uy = luma[Math.max(0, j - 1) * w + i] & 255;
+                int dy = luma[Math.min(h - 1, j + 1) * w + i] & 255;
+                int g = (Math.abs(rx - lx) + Math.abs(dy - uy)) / 2;
+                int pv = Math.min(255, g * 2);
+                peak[k] = (byte) pv;
+                mask[k] = (byte) (pv >= peakingThreshold ? pv : 0);
+                int z = l >= high ? PreviewAnalysis.ZEBRA_HIGH : 0;
+                if (low >= 0 && l <= low) z |= PreviewAnalysis.ZEBRA_LOW;
+                zb[k] = (byte) z;
+            }
+        }
+        a.timestampNs = img.getTimestamp();
+        a.version++;
+        if (++analysisCall % 2 == 0) {
+            Listener l = listener;
+            if (l != null) l.onPreviewAnalysis(a);
+        }
+    }
+
+    /** IRE -> 8-bit luma using the camera's usual limited range (16..235). */
+    private static int ireToLuma(float ire) {
+        return Math.max(0, Math.min(255, Math.round(16f + 219f * ire / 100f)));
     }
 
     /**
@@ -484,6 +1214,17 @@ final class Engine {
     private float[] focusSensorPoint() {
         if (focusX < 0 || setup == null) return null;
         float nx = focusX, ny = focusY;
+        // The UI taps the displayed (possibly portrait-rotated) picture; the crop is in sensor
+        // orientation. Undo the same rotation the preview shader applies.
+        if (setup.rotation == 90) {
+            float t = nx;
+            nx = ny;
+            ny = 1f - t;
+        } else if (setup.rotation == 270) {
+            float t = nx;
+            nx = 1f - ny;
+            ny = t;
+        }
         if (setup.flip180) {
             nx = 1 - nx;
             ny = 1 - ny;
@@ -613,6 +1354,14 @@ final class Engine {
         /** Something in the camera pipeline failed; the text is safe to show to the user. */
         default void onError(String message) {
         }
+
+        /** A lens switch finished (or was rejected); detail is safe to log/show. */
+        default void onLensSwitch(String cameraId, boolean success, String detail) {
+        }
+
+        /** New peaking / zebra field is available (~every other ISP frame). */
+        default void onPreviewAnalysis(PreviewAnalysis a) {
+        }
     }
 
     private volatile Listener listener;
@@ -638,21 +1387,41 @@ final class Engine {
         lastFmt = forceFormat;
         lastOutW = forceOutW;
         lastOutH = forceOutH;
+        lastRequestedCameraId = null;
+        if (requestedLensId == null) requestedLensId = DeviceSetup.forceCameraId;
+        openCameraInternal(null);
+    }
+
+    /**
+     * Brings the camera up for a (possibly explicit) lens id. Runs on the caller thread for the
+     * first open and on the gl thread for an in-place lens switch; the camera device itself is
+     * opened asynchronously on the cam thread.
+     */
+    @SuppressLint("MissingPermission")
+    private void openCameraInternal(String requested) {
         CameraManager cm = context.getSystemService(CameraManager.class);
         try {
+            loadManualStateFromPrefs();
             // A vendor camera provider can restart for a moment after the app (re)opens. Do not
             // keep readers from a previous half-open attempt.
             if (session == null) {
                 if (reader != null) { reader.close(); reader = null; }
                 if (ispReader != null) { ispReader.close(); ispReader = null; }
             }
-            setup = DeviceSetup.choose(cm, displayRotationDeg, forceFormat, forceOutW, forceOutH);
+            cameraGeneration++;
+            setup = DeviceSetup.choose(cm, lastRotation, lastFmt, lastOutW, lastOutH, requested);
             CameraCharacteristics ch = setup.chars;
-            zoom = Math.max(setup.zoomMin, Math.min(setup.zoomMax, zoom));
             zoomMin = setup.zoomMin;
             zoomMax = setup.zoomMax;
-            zoomSupported = ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) != null;
-            Log.i(TAG, "zoom ready " + zoom + " in " + zoomMin + ".." + zoomMax + " presets=" + setup.zoomPresets.size());
+            float requestedZoom = zoom;
+            zoom = Math.max(zoomMin, Math.min(zoomMax, zoom));
+            zoom = snapToZoomPreset(zoom, 0.05f);
+            zoomSupported = setup.zoomRange != null;
+            Log.i(TAG, String.format(Locale.US,
+                    "zoom ready: requested %.3f applied %.3f in %.2f..%.2f presets=%d camera=%s supported=%b",
+                    requestedZoom, zoom, zoomMin, zoomMax, setup.zoomPresets.size(),
+                    setup.cameraId, zoomSupported));
+            applyManualRanges();
             color = new ColorMath(ch);
             int cfa = ch.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT);
             // 2x2 index (row*2+col) of the red and blue sites for RGGB, GRBG, GBRG, BGGR
@@ -666,9 +1435,11 @@ final class Engine {
             Log.i(TAG, "cfa=" + cfa + " black=" + Arrays.toString(staticBlack) + " white=" + staticWhite);
 
             setupStabilizer(ch);
-            if (shutterCapMs > 0) {
-                Range<Integer> isoR = ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
-                Range<Long> expR = ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+            Range<Integer> isoR = setup.isoRange != null ? setup.isoRange
+                    : ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+            Range<Long> expR = setup.exposureRangeNs != null ? setup.exposureRangeNs
+                    : ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+            if (shutterCapMs > 0 && isoR != null && expR != null) {
                 ae = new AeController(isoR.getLower(), isoR.getUpper(), expR.getLower(),
                         Math.min(expR.getUpper(), 1_000_000_000L / setup.fps), (long) (shutterCapMs * 1e6),
                         flickerHz, exposure);
@@ -689,28 +1460,118 @@ final class Engine {
             ispReader.setOnImageAvailableListener(r -> onIspImage(), gl);
             Listener l = listener;
             if (l != null) l.onSetup(setup);
-            openDevice(cm, 0);
+            openDevice(cm, 0, cameraGeneration);
         } catch (Exception e) {
             Log.e(TAG, "openCamera", e);
             if (!released && openCameraTries < 20) {
                 openCameraTries++;
                 Log.w(TAG, "camera not ready, retry " + openCameraTries);
-                cam.postDelayed(() -> openCamera(lastRotation, lastFmt, lastOutW, lastOutH), 700);
+                final String retryId = requested;
+                cam.postDelayed(() -> openCameraInternal(retryId), 700);
                 return;
+            }
+            if (lensSwitchInProgress) {
+                lensSwitchInProgress = false;
+                reportLens(requested, false, "camera open failed: " + e.getMessage());
             }
             Listener l = listener;
             if (l != null) l.onError("This camera is not supported: " + e.getMessage());
         }
     }
 
+    /** Copies the device's manual ranges into the Engine and clamps the current manual values. */
+    private void applyManualRanges() {
+        isoMin = Math.max(1, setup.isoMin);
+        isoMax = Math.max(isoMin, setup.isoMax);
+        exposureMinNs = Math.max(1L, setup.exposureMinNs);
+        exposureMaxNs = Math.max(exposureMinNs, setup.exposureMaxNs);
+        maxFocusDiopters = Math.max(0f, setup.minFocusDiopters);
+        manualSensorCap = setup.manualSensor;
+        manualPostCap = setup.manualPostProcessing;
+        manualWbCap = setup.manualWbAvailable;
+        manualFocusCap = setup.manualFocusAvailable && maxFocusDiopters > 0f;
+        awbModes = setup.awbModes;
+        manualWbTransform = null;   // belongs to the previous sensor; refilled from results
+        int requestedIso = manualIso;
+        manualIso = clamp(manualIso, isoMin, isoMax);
+        long requestedShutter = manualShutterNs;
+        if (manualShutterAngleMode) {
+            manualShutterNs = clampShutterNs(Math.round(manualShutterAngle * 1_000_000_000.0
+                    / 360.0 / Math.max(1, setup.fps)));
+            manualShutterAngle = nsToAngle(manualShutterNs);
+        } else {
+            manualShutterNs = clampShutterNs(manualShutterNs);
+            manualShutterAngle = nsToAngle(manualShutterNs);
+        }
+        if (Float.isNaN(manualFocusDiopters) || Float.isInfinite(manualFocusDiopters)) {
+            manualFocusDiopters = -1f;
+        }
+        if (manualFocusDiopters >= 0) {
+            if (manualFocusCap) {
+                manualFocusDiopters = Math.max(0f, Math.min(maxFocusDiopters, manualFocusDiopters));
+            } else {
+                Log.w(TAG, "manual focus not supported by camera " + setup.cameraId
+                        + " (AF_MODE_OFF=" + setup.manualFocusAvailable
+                        + ", minFocus=" + setup.minFocusDiopters + "D); using AF");
+                manualFocusDiopters = -1f;
+            }
+        }
+        Log.i(TAG, String.format(Locale.US,
+                "manual ranges camera=%s ISO %d..%d (value %d->%d) exposure %.3f..%.3f ms "
+                        + "(value %.3f->%.3f ms) focus 0..%.2f D manualSensor=%b manualWb=%b manualFocus=%b",
+                setup.cameraId, isoMin, isoMax, requestedIso, manualIso,
+                exposureMinNs / 1e6, exposureMaxNs / 1e6,
+                requestedShutter / 1e6, manualShutterNs / 1e6, maxFocusDiopters,
+                manualSensorCap, manualWbCap, manualFocusCap));
+    }
+
+    /** First camera open only: pick up the persisted continuous manual values. */
+    private void loadManualStateFromPrefs() {
+        if (manualStateLoaded) return;
+        manualStateLoaded = true;
+        if (manualStateTouched) {
+            Log.i(TAG, "manual state: keeping values set through the Engine API");
+            return;
+        }
+        try {
+            android.content.SharedPreferences p = context.getSharedPreferences("procam", Context.MODE_PRIVATE);
+            manualExposure = p.getBoolean("manualExposure", manualExposure);
+            manualIso = p.getInt("isoValue", manualIso);
+            boolean angleMode = p.getBoolean("shutterAngleMode", false);
+            manualShutterAngleMode = angleMode;
+            float angle = p.getFloat("shutterAngle", manualShutterAngle);
+            if (angleMode) {
+                manualShutterAngle = Math.max(0.5f, Math.min(360f, angle));
+                manualShutterNs = Math.round(manualShutterAngle * 1_000_000_000.0 / 360.0 / currentFps());
+            } else {
+                manualShutterNs = p.getLong("shutterNs", manualShutterNs);
+                manualShutterAngle = angle;
+            }
+            manualWbOn = p.getBoolean("manualWbOn", manualWbOn);
+            manualWbKelvin = p.getInt("wbKelvin", manualWbKelvin);
+            manualWbTint = p.getInt("wbTint", manualWbTint);
+            manualIsoOn = p.getBoolean("manualIsoOn", manualIsoOn);
+            manualShutterOn = p.getBoolean("manualShutterOn", manualShutterOn);
+            float fd = p.getFloat("focusDiopters", 0f);
+            manualFocusDiopters = p.getBoolean("manualFocusOn", false) ? fd : manualFocusDiopters;
+        } catch (Exception e) {
+            Log.w(TAG, "manual state load: " + e);
+        }
+    }
+
     /** Opens the camera; retries while a previous instance (a settings restart) still holds it. */
     @SuppressLint("MissingPermission")
     private void openDevice(CameraManager cm, int attempt) {
+        openDevice(cm, attempt, cameraGeneration);
+    }
+
+    @SuppressLint("MissingPermission")
+    private void openDevice(CameraManager cm, int attempt, int generation) {
         try {
             cm.openCamera(setup.cameraId, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(CameraDevice d) {
-                    if (released) {
+                    if (released || generation != cameraGeneration) {
                         d.close();
                         return;
                     }
@@ -722,37 +1583,151 @@ final class Engine {
                 @Override
                 public void onDisconnected(CameraDevice d) {
                     d.close();
-                    if (released) return;
+                    if (released || generation != cameraGeneration) return;
                     Log.w(TAG, "camera disconnected, reopening");
                     CameraCaptureSession old = session;
                     session = null;
                     if (old != null) old.close();
-                    cam.postDelayed(() -> openDevice(cm, 0), 400);
+                    cam.postDelayed(() -> openDevice(cm, 0, generation), 400);
                 }
 
                 @Override
                 public void onError(CameraDevice d, int error) {
                     Log.e(TAG, "camera error " + error);
                     d.close();
-                    if (released) return;
-                    if (error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE) {
-                        if (attempt < 24) cam.postDelayed(() -> openDevice(cm, attempt + 1), 300);
-                    } else {
-                        // A wedged camera (service restart, thermal, OEM policy) can often be reopened.
-                        if (attempt < 20) cam.postDelayed(() -> openDevice(cm, attempt + 1), 800);
+                    if (released || generation != cameraGeneration) return;
+                    boolean retry = error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE
+                            ? attempt < 24 : attempt < 20;
+                    if (retry) {
+                        long delay = error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE ? 300 : 800;
+                        cam.postDelayed(() -> openDevice(cm, attempt + 1, generation), delay);
+                    } else if (lensSwitchInProgress) {
+                        lensSwitchInProgress = false;
+                        reportLens(requestedLensId, false, "camera error " + error);
                     }
                 }
             }, cam);
         } catch (Exception e) {
             Log.e(TAG, "openCamera", e);
             // The camera provider reappears a few seconds after a service restart; keep trying.
-            if (attempt < 30 && !released) cam.postDelayed(() -> openDevice(cm, attempt + 1), 500);
+            if (attempt < 30 && !released && generation == cameraGeneration) {
+                cam.postDelayed(() -> openDevice(cm, attempt + 1, generation), 500);
+            } else if (lensSwitchInProgress) {
+                lensSwitchInProgress = false;
+                reportLens(requestedLensId, false, "open failed: " + e.getMessage());
+            }
         }
     }
 
     private volatile boolean released;
     private int openCameraTries;
     private int lastRotation, lastFmt = -1, lastOutW, lastOutH;
+    private String lastRequestedCameraId;
+
+    /**
+     * In-place lens switch: stop the old camera, drop the RAW pipeline resources, choose the
+     * requested camera and open it again. Runs on the gl thread (the camera itself opens on the
+     * cam thread). Zoom and all manual values are instance/static state and are kept.
+     */
+    private void restartForLens(String cameraId) {
+        if (released) return;
+        if (recording || startRequested) {
+            lensSwitchInProgress = false;
+            reportLens(cameraId, false, "recording started during lens switch");
+            return;
+        }
+        try {
+            Log.i(TAG, "lens switch teardown: current=" + (setup == null ? "none" : setup.cameraId)
+                    + " target=" + cameraId + " zoom=" + zoom);
+            discardEncoder();
+            closeCameraForSwitch();
+            if (pbuffer != EGL14.EGL_NO_SURFACE) EGL14.eglMakeCurrent(display, pbuffer, pbuffer, eglContext);
+            releasePipeline();
+            openCameraInternal(cameraId);
+        } catch (Exception e) {
+            Log.e(TAG, "lens switch failed", e);
+            lensSwitchInProgress = false;
+            reportLens(cameraId, false, "lens switch failed: " + e.getMessage());
+        }
+    }
+
+    /** Closes session / device / readers / gyro and invalidates every pending open callback. */
+    private void closeCameraForSwitch() {
+        cameraGeneration++;
+        CameraCaptureSession oldSession = session;
+        session = null;
+        if (oldSession != null) {
+            try {
+                oldSession.close();
+            } catch (Exception ignored) {
+            }
+        }
+        CameraDevice oldDevice = device;
+        device = null;
+        if (oldDevice != null) {
+            try {
+                oldDevice.close();
+            } catch (Exception ignored) {
+            }
+        }
+        if (reader != null) {
+            reader.close();
+            reader = null;
+        }
+        if (ispReader != null) {
+            ispReader.close();
+            ispReader = null;
+        }
+        if (gyro != null) {
+            gyro.stop();
+            gyro = null;
+        }
+        for (Pending p : queue) p.img.close();
+        queue.clear();
+        results.clear();
+        latestResult = null;
+        captureCallback = null;
+        stab = null;
+        vision = null;
+        color = null;
+        ae = null;
+        readyLogged = false;
+        firstFrameSent = false;
+        smoothNeutral = null;
+        faceRegion = null;
+        focusRef = null;
+    }
+
+    /**
+     * Deletes the RAW/ISP GL objects. The EGL context and preview surface stay alive; the next
+     * RAW frame rebuilds the pipeline for the new sensor geometry.
+     */
+    private void releasePipeline() {
+        if (program != 0) { GLES30.glDeleteProgram(program); program = 0; }
+        if (warpProgram != 0) { GLES30.glDeleteProgram(warpProgram); warpProgram = 0; }
+        if (baseProgram != 0) { GLES30.glDeleteProgram(baseProgram); baseProgram = 0; }
+        if (cleanProgram != 0) { GLES30.glDeleteProgram(cleanProgram); cleanProgram = 0; }
+        if (rawTex[0] != 0) { GLES30.glDeleteTextures(2, rawTex, 0); rawTex[0] = rawTex[1] = 0; }
+        if (shadeTex != 0) { GLES30.glDeleteTextures(1, new int[]{shadeTex}, 0); shadeTex = 0; }
+        if (logTex != 0) { GLES30.glDeleteTextures(1, new int[]{logTex}, 0); logTex = 0; }
+        if (fbo != 0) { GLES30.glDeleteFramebuffers(1, new int[]{fbo}, 0); fbo = 0; }
+        if (baseTex != 0) { GLES30.glDeleteTextures(1, new int[]{baseTex}, 0); baseTex = 0; }
+        if (baseFbo != 0) { GLES30.glDeleteFramebuffers(1, new int[]{baseFbo}, 0); baseFbo = 0; }
+        if (cleanTex != 0) { GLES30.glDeleteTextures(1, new int[]{cleanTex}, 0); cleanTex = 0; }
+        if (cleanFbo != 0) { GLES30.glDeleteFramebuffers(1, new int[]{cleanFbo}, 0); cleanFbo = 0; }
+        if (yuvTex[0] != 0) { GLES30.glDeleteTextures(3, yuvTex, 0); yuvTex[0] = yuvTex[1] = yuvTex[2] = 0; }
+        yuvAllocated = false;
+        shadeCols = shadeRows = 0;
+        noise = null;
+        noiseOk = false;
+        rawBits = 0;
+        packedAsRaw16 = false;
+        texIndex = 0;
+        frameCount = 0;
+        tint = new float[]{1, 1, 1};
+        previewAnalysis = null;
+        Log.i(TAG, "GL RAW pipeline released for lens switch");
+    }
 
     /** Lens model in raw-pixel coordinates, gyro, and the stabilizer. */
     private void setupStabilizer(CameraCharacteristics ch) {
@@ -821,6 +1796,7 @@ final class Engine {
     }
 
     private void startSession() {
+        final int generation = cameraGeneration;
         try {
             List<OutputConfiguration> outs = new ArrayList<>();
             outs.add(new OutputConfiguration(reader.getSurface()));
@@ -829,15 +1805,33 @@ final class Engine {
                     outs, cam::post, new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession s) {
+                    if (generation != cameraGeneration) {
+                        s.close();
+                        return;
+                    }
                     session = s;
                     try {
                         captureCallback = new CameraCaptureSession.CaptureCallback() {
                             @Override
                             public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request,
                                                            TotalCaptureResult result) {
+                                if (generation != cameraGeneration) return;
                                 Long ts = result.get(CaptureResult.SENSOR_TIMESTAMP);
                                 if (ts != null) results.put(ts, result);
                                 latestResult = result;
+                                Integer afMode = result.get(CaptureResult.CONTROL_AF_MODE);
+                                Float fd = result.get(CaptureResult.LENS_FOCUS_DISTANCE);
+                                if (fd != null && fd >= 0 && !Float.isNaN(fd) && !Float.isInfinite(fd)
+                                        && (afMode == null || afMode != CaptureRequest.CONTROL_AF_MODE_OFF)) {
+                                    lastAfFocusDiopters = fd;
+                                }
+                                if (manualWbOn) {
+                                    ColorSpaceTransform t = result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
+                                    if (t != null) {
+                                        float[] m = ColorMath.toArray(t);
+                                        if (m != null && !nearIdentity(m)) manualWbTransform = m;
+                                    }
+                                }
                                 // keep results for every frame the stabilizer may still hold
                                 if (results.size() > lookaheadFrames + 16) {
                                     long min = Long.MAX_VALUE;
@@ -847,14 +1841,27 @@ final class Engine {
                             }
                         };
                         s.setRepeatingRequest(buildRequest(!ispViewfinder || instantStart), captureCallback, cam);
+                        if (lensSwitchInProgress) {
+                            lensSwitchInProgress = false;
+                            Log.i(TAG, "lens switch OK: camera " + setup.cameraId + " session configured, zoom "
+                                    + zoom + " ISO " + manualIso + " shutter " + manualShutterNs
+                                    + "ns WB " + (manualWbOn ? manualWbKelvin + "K/" + manualWbTint : "auto")
+                                    + " focus " + (manualFocusDiopters >= 0 ? manualFocusDiopters + "D" : "auto"));
+                            reportLens(requestedLensId, true, "camera " + setup.cameraId + " session configured");
+                        }
                     } catch (Exception e) {
                         Log.e(TAG, "repeating request", e);
+                        if (lensSwitchInProgress) {
+                            lensSwitchInProgress = false;
+                            reportLens(requestedLensId, false, "repeating request failed: " + e.getMessage());
+                        }
                     }
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
                     Log.e(TAG, "session configure failed");
+                    if (generation != cameraGeneration) return;
                     if (!released) cam.postDelayed(() -> openDevice(
                             context.getSystemService(CameraManager.class), 1), 700);
                 }
@@ -862,6 +1869,7 @@ final class Engine {
             device.createCaptureSession(sc);
         } catch (Exception e) {
             Log.e(TAG, "startSession", e);
+            if (generation != cameraGeneration) return;
             if (!released) cam.postDelayed(() -> openDevice(
                     context.getSystemService(CameraManager.class), 1), 700);
         }
@@ -912,15 +1920,53 @@ final class Engine {
         }
         if (manualFocusDiopters >= 0 && contains(afModes, CaptureRequest.CONTROL_AF_MODE_OFF)) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
-            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, Math.max(0f, manualFocusDiopters));
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE,
+                    Math.max(0f, Math.min(maxFocusDiopters, manualFocusDiopters)));
         }
-        // White balance: Auto or one of the fixed illuminants the camera exposes.
-        int[] awbModes = ch.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES);
+        // White balance: continuous Kelvin/tint (AWB off), a fixed preset, or Auto.
+        int[] awbModes = setup.awbModes != null ? setup.awbModes
+                : ch.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES);
         if (awbModes != null) {
-            int wbm = manualWbMode >= 0 ? manualWbMode : CaptureRequest.CONTROL_AWB_MODE_AUTO;
-            if (contains(awbModes, wbm)) b.set(CaptureRequest.CONTROL_AWB_MODE, wbm);
-            else if (contains(awbModes, CaptureRequest.CONTROL_AWB_MODE_AUTO))
-                b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+            if (manualWbOn) {
+                if (contains(awbModes, CaptureRequest.CONTROL_AWB_MODE_OFF) && manualPostCap) {
+                    b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF);
+                    float[] neutral = manualWhiteBalanceNeutral(latestResult);
+                    float g = neutral[1];
+                    if (neutral[0] > 0 && neutral[2] > 0) {
+                        b.set(CaptureRequest.COLOR_CORRECTION_GAINS, new RggbChannelVector(
+                                g / neutral[0], 1f, 1f, g / neutral[2]));
+                    }
+                    // Gains are only honoured in TRANSFORM_MATRIX mode. Use the ISP's own
+                    // camera->sRGB transform (the DNG sensor matrices are a different thing).
+                    ColorSpaceTransform tr = latestResult == null ? null
+                            : latestResult.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
+                    if (tr == null && manualWbTransform != null) tr = toTransform(manualWbTransform);
+                    if (tr != null) {
+                        b.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, tr);
+                        b.set(CaptureRequest.COLOR_CORRECTION_MODE,
+                                CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX);
+                    }
+                } else {
+                    // No manual-post-processing path for gains: the closest fixed illuminant is
+                    // a real (if coarse) ISP white balance rather than pretending to be exact.
+                    int preset = awbPresetForKelvin(manualWbKelvin);
+                    if (contains(awbModes, preset)) b.set(CaptureRequest.CONTROL_AWB_MODE, preset);
+                    else if (contains(awbModes, CaptureRequest.CONTROL_AWB_MODE_AUTO))
+                        b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+                    long now = SystemClock.elapsedRealtime();
+                    if (now - lastWbWarn > 5000) {
+                        lastWbWarn = now;
+                        Log.w(TAG, "manual WB " + manualWbKelvin + "K: AWB_OFF+gains not available, "
+                                + "ISP preview uses preset mode " + preset);
+                    }
+                }
+            } else {
+                int wbm = manualWbMode >= 0 ? manualWbMode : CaptureRequest.CONTROL_AWB_MODE_AUTO;
+                if (contains(awbModes, wbm)) b.set(CaptureRequest.CONTROL_AWB_MODE, wbm);
+                else if (contains(awbModes, CaptureRequest.CONTROL_AWB_MODE_AUTO))
+                    b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+                b.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST);
+            }
         }
         // the HAL's AE (ISP viewfinder only): lock and compensation follow the UI
         b.set(CaptureRequest.CONTROL_AE_LOCK, aeAfLocked);
@@ -955,10 +2001,17 @@ final class Engine {
         int[] caps = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
         if (manualExposure && contains(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)) {
             long frame = 1_000_000_000L / setup.fps;
+            long exposure = Math.max(exposureMinNs,
+                    Math.min(manualShutterNs, Math.min(exposureMaxNs, frame)));
+            int sensitivity = clamp(manualIso, isoMin, isoMax);
             b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
-            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, Math.min(manualShutterNs, frame));
-            b.set(CaptureRequest.SENSOR_SENSITIVITY, manualIso);
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure);
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, sensitivity);
             b.set(CaptureRequest.SENSOR_FRAME_DURATION, frame);
+        } else if (manualExposure && !manualNoSensorWarned) {
+            manualNoSensorWarned = true;
+            Log.w(TAG, "manual exposure requested but camera " + setup.cameraId
+                    + " has no MANUAL_SENSOR capability; falling back to its AE");
         } else if (ae != null && rawActive() && ae.started() && ae.requestExposureNs() > 0) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ae.requestExposureNs());
@@ -1074,6 +2127,7 @@ final class Engine {
 
         int rw = setup.rawSize.getWidth(), rh = setup.rawSize.getHeight();
         // The whole sensor, so any stabilized region can be uploaded in place.
+        if (rawTex[0] == 0) GLES30.glGenTextures(2, rawTex, 0);
         for (int tex : rawTex) {
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
             if (rawBits == 16) {
@@ -1222,6 +2276,7 @@ final class Engine {
     // ---------------------------------------------------------------- per frame
 
     private void onImage() {
+        if (reader == null) return;
         Image img = reader.acquireNextImage();
         if (img == null) return;
         long ts = img.getTimestamp();
@@ -1266,6 +2321,7 @@ final class Engine {
 
     /** ISP side stream: live viewfinder, and OIS measurement while recording. */
     private void onIspImage() {
+        if (ispReader == null) return;
         Image img = ispReader.acquireLatestImage();
         if (img == null) return;
         try {
@@ -1273,6 +2329,7 @@ final class Engine {
                 readyLogged = true;
                 Log.i(TAG, "READY");   // test scripts wait for this before sending commands
             }
+            if (previewAnalyzerEnabled) analyzeIsp(img);
             // Warm the encoder while the user is framing: the 1 s MediaCodec start moved out of
             // the record button path. A retry is allowed every second if it failed.
             if (!encoderReady && !encoderPreparing && !encoderReleasing && !recording
@@ -1314,6 +2371,13 @@ final class Engine {
         boolean locked;
         float audioDb = -90;
         final int[] histogram = new int[64];   // luma of the viewfinder frame
+        // continuous manual state (requested values, for the readout bar / debug)
+        boolean manualExposure, manualWb, manualFocus;
+        int requestedIso;
+        long requestedExposureNs;
+        float requestedShutterAngle;
+        int wbKelvin, wbTint;
+        float focusDiopters = -1f;
     }
 
     private void publishReadout(Image isp) {
@@ -1325,12 +2389,23 @@ final class Engine {
         Integer iso = res.get(CaptureResult.SENSOR_SENSITIVITY);
         r.exposureNs = exp == null ? 0 : exp;
         r.iso = iso == null ? 0 : iso;
-        if (!rawActive() && color != null) color.cameraToAwg3Auto(neutralOf(res), 1f);   // refreshes lastCct
+        float[] neutral = effectiveNeutral(res);
+        if (!rawActive() && color != null) color.cameraToAwg3Auto(neutral, 1f);   // refreshes lastCct
         r.cctK = color == null ? 0 : Math.round(color.lastCct / 50f) * 50;
         r.evBias = evBias;
         r.fps = setup.fps;
         r.shutterAngle = (float) (r.exposureNs * 360.0 * setup.fps / 1e9);
         r.locked = aeAfLocked;
+        r.manualExposure = manualExposure;
+        r.requestedIso = manualIso;
+        r.requestedExposureNs = manualShutterNs;
+        r.requestedShutterAngle = manualShutterAngle;
+        r.manualWb = manualWbOn;
+        r.wbKelvin = manualWbOn ? manualWbKelvin : r.cctK;
+        r.wbTint = manualWbOn ? manualWbTint : 0;
+        r.manualFocus = manualFocusDiopters >= 0;
+        Float fd = res.get(CaptureResult.LENS_FOCUS_DISTANCE);
+        r.focusDiopters = fd != null ? fd : (manualFocusDiopters >= 0 ? manualFocusDiopters : lastAfFocusDiopters);
         AudioEncoder a = audio;
         if (recording && a != null) r.audioDb = a.levelDb;
         // histogram of the ISP luma (every 8th pixel)
@@ -1342,6 +2417,14 @@ final class Engine {
             for (int i = 0; i < iw; i += 8) r.histogram[(yb.get(row + i) & 255) >> 2]++;
         }
         l.onReadout(r);
+        if ((manualExposure || manualWbOn || manualFocusDiopters >= 0) && manualLogCounter++ % 8 == 0) {
+            Log.i(TAG, String.format(Locale.US,
+                    "MANUAL applied: ISO %d/%d shutter %.3f/%.3f ms angle %.1f/%.1f WB %s focus %s",
+                    r.iso, r.requestedIso, r.exposureNs / 1e6, r.requestedExposureNs / 1e6,
+                    r.shutterAngle, r.requestedShutterAngle,
+                    manualWbOn ? manualWbKelvin + "K/" + manualWbTint : "auto",
+                    manualFocusDiopters >= 0 ? String.format(Locale.US, "%.3fD", r.focusDiopters) : "AF"));
+        }
     }
 
     private int aeLog;
@@ -1365,7 +2448,7 @@ final class Engine {
         ByteBuffer b = p.getBuffer();
         int rs = packedAsRaw16 ? setup.rawSize.getWidth() * 5 / 4 : p.getRowStride();
         int rw = setup.rawSize.getWidth(), rh = setup.rawSize.getHeight();
-        float[] neutral = neutralOf(res);
+        float[] neutral = effectiveNeutral(res);
         double[] gain = {neutral[1] / neutral[0], 1, neutral[1] / neutral[2]};
         android.hardware.camera2.params.Face[] faces = res.get(CaptureResult.STATISTICS_FACES);
         float[] spot = focusSensorPoint();
@@ -1529,6 +2612,7 @@ final class Engine {
         int iw = img.getWidth(), ih = img.getHeight(), cw = iw / 2, chh = ih / 2;
         Image.Plane[] pl = img.getPlanes();
         if (!yuvAllocated) {
+            if (yuvTex[0] == 0) GLES30.glGenTextures(3, yuvTex, 0);
             for (int i = 0; i < 3; i++) {
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, yuvTex[i]);
                 GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, GLES30.GL_R8, i == 0 ? iw : cw, i == 0 ? ih : chh);
@@ -1584,6 +2668,8 @@ final class Engine {
         GLES30.glUniform2i(GLES30.glGetUniformLocation(yuvProgram, "uViewOrigin"), v[0], v[1]);
         GLES30.glUniform2f(GLES30.glGetUniformLocation(yuvProgram, "uViewSize"), v[2], v[3]);
         GLES30.glUniform1i(GLES30.glGetUniformLocation(yuvProgram, "uFlip"), setup.flip180 ? 1 : 0);
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(yuvProgram, "uRotate"),
+                setup.rotation == 90 ? 1 : setup.rotation == 270 ? 3 : 0);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
         EGL14.eglSwapBuffers(display, previewSurface);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
@@ -1623,10 +2709,18 @@ final class Engine {
         int[] v = previewViewport();
         GLES30.glViewport(0, 0, previewW, previewH);
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
-        GLES30.glUniform2i(u.origin, setup.cropX, setup.cropY);
+        // Digital zoom on the RAW path: the sensor stream is full-frame, so crop the develop
+        // pass around the centre by the logical ratio. The ISP viewfinder gets the same ratio
+        // through CONTROL_ZOOM_RATIO; this keeps file and preview framing consistent.
+        float rz = rawZoom();
+        int zw = Math.max(8, Math.round(setup.cropW / rz) & ~3);
+        int zh = Math.max(8, Math.round(setup.cropH / rz) & ~1);
+        int ox = setup.cropX + (setup.cropW - zw) / 2;
+        int oy = setup.cropY + (setup.cropH - zh) / 2;
+        GLES30.glUniform2i(u.origin, ox, oy);
         GLES30.glUniform1i(u.fboU, 0);
         GLES30.glUniform1i(u.view709, 1);
-        draw(v[0], v[1], v[2], v[3], (float) setup.cropW / v[2]);
+        draw(v[0], v[1], v[2], v[3], (float) zw / v[2]);
         EGL14.eglSwapBuffers(display, previewSurface);
         EGL14.eglMakeCurrent(display, pbuffer, pbuffer, eglContext);
     }
@@ -1679,10 +2773,14 @@ final class Engine {
                 for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) m709[r * 3 + c] *= tint[r];
             }
             float[] virt = stab.virtualIntrinsics();
+            // RAW is full-frame on most HALs; crop the warp for digital zoom so the file shows
+            // the same field of view as the ISP viewfinder / zoom rail.
+            float rawZ = rawZoom();
+            virt[0] *= rawZ;
             boolean useNoise = nr && noiseOk;
             float[] outGamut = ColorSpaces.awg3To(logGamut);
             // sub-samples per axis: sensor pixels per output pixel, rounded up (oversampling)
-            float sensorPerOut = setup.cropW / (float) setup.outW / (stab.enabled ? eisZoom : 1f);
+            float sensorPerOut = setup.cropW / (float) setup.outW / (stab.enabled ? eisZoom : 1f) / rawZ;
             int ss = Math.max(1, Math.min(4, (int) Math.ceil(sensorPerOut - 0.15f)));
             boolean previewLook = !recordLog || monitor709;
             int bw = BASE_W, bh;
@@ -1905,7 +3003,9 @@ final class Engine {
     }
 
     private int[] previewViewport() {
-        return fitViewport(previewW, previewH, padLeft, padRight, padBottom, setup.outW, setup.outH);
+        boolean portrait = setup.rotation == 90 || setup.rotation == 270;
+        return fitViewport(previewW, previewH, padLeft, padRight, padBottom,
+                portrait ? setup.outH : setup.outW, portrait ? setup.outW : setup.outH);
     }
 
     private void warpDraw(int x, int y, int vw, int vh) {
@@ -1950,6 +3050,12 @@ final class Engine {
     }
 
     private void updateShading(TotalCaptureResult res) {
+        if (shadeTex == 0) {
+            int[] t = new int[1];
+            GLES30.glGenTextures(1, t, 0);
+            shadeTex = t[0];
+            shadeCols = shadeRows = 0;
+        }
         LensShadingMap map = res.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, shadeTex);
@@ -2002,11 +3108,16 @@ final class Engine {
         return new float[]{1, 1, 1};
     }
 
+    /** The neutral ColorMath/the RAW shader must use: manual CCT/tint overrides as-shot AWB. */
+    private float[] effectiveNeutral(TotalCaptureResult res) {
+        return manualWbOn ? manualWhiteBalanceNeutral(res) : neutralOf(res);
+    }
+
     /** Develop-program uniforms that change per frame (leaves the develop program bound). */
     private void setFrameUniforms(TotalCaptureResult res, long ts) {
         // stepless exposure: the gap between the smooth AE value and what the sensor shot at
         float trim = 1f;
-        if (ae != null && rawActive() && ae.started()) {
+        if (ae != null && rawActive() && ae.started() && !manualExposure) {
             Long exp = res.get(CaptureResult.SENSOR_EXPOSURE_TIME);
             Integer iso = res.get(CaptureResult.SENSOR_SENSITIVITY);
             if (exp != null && iso != null) trim = (float) ae.trimGain(ts, Math.log((double) exp * iso) / Math.log(2));
@@ -2018,7 +3129,7 @@ final class Engine {
         Integer wl = res.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL);
         int white = wl == null ? staticWhite : wl;
 
-        float[] neutral = neutralOf(res);
+        float[] neutral = effectiveNeutral(res);
         // While recording, white balance eases (~1.5 s) instead of following every AWB step,
         // so the colour never visibly hunts mid-clip.
         if (recording && smoothNeutral != null) {
@@ -2074,7 +3185,7 @@ final class Engine {
         GLES30.glUniform1i(u.bPosU, bPos);
         GLES30.glUniformMatrix3fv(u.ccm, 1, true, ccm, 0);
         // backlight shadow lift (Rec.709 output only; a log file keeps the scene as shot)
-        boolean lift = ae != null && rawActive() && ae.started() && !recordLog && !autoTone;
+        boolean lift = ae != null && rawActive() && ae.started() && !recordLog && !autoTone && !manualExposure;
         GLES30.glUniform1f(u.lift, lift ? (float) ae.liftGain() : 1f);
         GLES30.glUniform1f(u.liftAnchor, liftAnchor * trim);
     }
@@ -2221,6 +3332,10 @@ final class Engine {
 
     private void setRecordingNow(boolean on) {
         if (released) return;
+        if (on && lensSwitchInProgress) {
+            Log.w(TAG, "record command ignored: lens switch in progress");
+            return;
+        }
         if (setup == null || (!ispViewfinder && program == 0)) {
             Log.w(TAG, "record command ignored: camera not ready yet");
             return;
@@ -2264,6 +3379,7 @@ final class Engine {
             android.net.Uri uri = cr.insert(android.provider.MediaStore.Video.Media.getContentUri(
                     android.provider.MediaStore.VOLUME_EXTERNAL_PRIMARY), cv);
             android.os.ParcelFileDescriptor pfd = cr.openFileDescriptor(uri, "rw");
+            Muxer.orientationHint = setup.rotation;
             final Muxer m = new Muxer(pfd.getFileDescriptor(), outputPath, () -> {
                 try {
                     pfd.close();
@@ -2288,7 +3404,7 @@ final class Engine {
             if (vision != null) vision.reset();
             // Hand over from the HAL AE at the exposure the viewfinder is already using. The old
             // code reset the controller here, which made the first second of every clip dark.
-            if (ae != null && ispViewfinder) {
+            if (ae != null && ispViewfinder && !manualExposure) {
                 TotalCaptureResult r = latestResult;
                 Long exp = r == null ? null : r.get(CaptureResult.SENSOR_EXPOSURE_TIME);
                 Integer iso = r == null ? null : r.get(CaptureResult.SENSOR_SENSITIVITY);
@@ -2296,6 +3412,11 @@ final class Engine {
                 if (exp != null && iso != null && exp > 0 && iso > 0) ae.seed(exp, iso, ts == null ? 0 : ts);
                 else ae.reset();
             }
+            Log.i(TAG, String.format(Locale.US,
+                    "record manual state kept: exposure=%s ISO %d shutter %.3f ms (%.1f deg) WB %s focus %s",
+                    manualExposure, manualIso, manualShutterNs / 1e6, manualShutterAngle,
+                    manualWbOn ? manualWbKelvin + "K/" + manualWbTint : "auto",
+                    manualFocusDiopters >= 0 ? String.format(Locale.US, "%.3f D", manualFocusDiopters) : "AF"));
             if (stab != null) stab.enabled = eis;
             // Audio and video share the same time base. Starting audio first also gives the muxer
             // its second track sooner, so the first video samples are not held back.

@@ -60,11 +60,13 @@ public class LutVideoView extends GLSurfaceView {
     private static final String VERTEX_SHADER =
             "#version 300 es\n"
             + "uniform mat4 uTexMatrix;\n"
+            + "uniform vec2 uDisplayScale;\n"
+            + "uniform vec2 uDisplayOffset;\n"
             + "in vec2 aPosition;\n"
             + "in vec2 aTexCoord;\n"
             + "out vec2 vTexCoord;\n"
             + "void main() {\n"
-            + "    gl_Position = vec4(aPosition, 0.0, 1.0);\n"
+            + "    gl_Position = vec4(aPosition * uDisplayScale + uDisplayOffset, 0.0, 1.0);\n"
             + "    vTexCoord = (uTexMatrix * vec4(aTexCoord, 0.0, 1.0)).xy;\n"
             + "}\n";
 
@@ -224,6 +226,26 @@ public class LutVideoView extends GLSurfaceView {
 
     public boolean isLutEnabled() {
         return lutEnabled;
+    }
+
+    /**
+     * Applies a gallery-style preview transform without touching the SurfaceView itself: the video
+     * is drawn by the GL renderer, so scaling happens in the shader and the external OES texture
+     * (and the Apple Log LUT) keep working exactly as at 1x.
+     *
+     * @param zoom  display scale, clamped to 1x..5x
+     * @param panX  horizontal pan in view pixels (positive moves the picture right)
+     * @param panY  vertical pan in view pixels (positive moves the picture down)
+     */
+    public void setDisplayTransform(float zoom, float panX, float panY) {
+        renderer.setDisplayTransform(zoom, panX, panY);
+        requestRender();
+    }
+
+    /** Restores the 1x, centered presentation (used when the player closes). */
+    public void resetDisplayTransform() {
+        renderer.setDisplayTransform(1f, 0f, 0f);
+        requestRender();
     }
 
     /** Starts or resumes playback. The intent is remembered if preparation is in flight. */
@@ -911,6 +933,8 @@ public class LutVideoView extends GLSurfaceView {
         private int uLutSize;
         private int uLutDomainMin;
         private int uLutDomainMax;
+        private int uDisplayScale;
+        private int uDisplayOffset;
 
         private volatile SurfaceTexture surfaceTexture;
         private volatile boolean videoTextureReady;
@@ -921,6 +945,11 @@ public class LutVideoView extends GLSurfaceView {
         private int viewWidth;
         private int viewHeight;
         private float videoAspect;
+
+        /** Preview zoom state, written on the UI thread and read on the GL thread. */
+        private volatile float displayZoom = 1.0f;
+        private volatile float displayPanX;
+        private volatile float displayPanY;
 
         private final float[] texMatrix = new float[16];
         private final float[] identity = new float[16];
@@ -969,7 +998,10 @@ public class LutVideoView extends GLSurfaceView {
             uLutSize = GLES20.glGetUniformLocation(program, "uLutSize");
             uLutDomainMin = GLES20.glGetUniformLocation(program, "uLutDomainMin");
             uLutDomainMax = GLES20.glGetUniformLocation(program, "uLutDomainMax");
-            if (aPosition < 0 || aTexCoord < 0 || uTexMatrix < 0) {
+            uDisplayScale = GLES20.glGetUniformLocation(program, "uDisplayScale");
+            uDisplayOffset = GLES20.glGetUniformLocation(program, "uDisplayOffset");
+            if (aPosition < 0 || aTexCoord < 0 || uTexMatrix < 0
+                    || uDisplayScale < 0 || uDisplayOffset < 0) {
                 Log.e(TAG, "shader location lookup failed");
                 GLES20.glDeleteProgram(program);
                 program = 0;
@@ -1025,20 +1057,26 @@ public class LutVideoView extends GLSurfaceView {
             }
             if (!hasFrame) return;
 
-            int vpWidth = width;
-            int vpHeight = height;
             float aspect = videoAspect;
+            float halfWidth = 1.0f;
+            float halfHeight = 1.0f;
             if (aspect > 0.01f) {
-                if ((float) width / (float) height > aspect) {
-                    vpWidth = Math.max(1, Math.round(height * aspect));
+                float viewAspect = (float) width / (float) height;
+                if (viewAspect > aspect) {
+                    halfWidth = aspect / viewAspect;
                 } else {
-                    vpHeight = Math.max(1, Math.round(width / aspect));
+                    halfHeight = viewAspect / aspect;
                 }
             }
-            GLES20.glViewport((width - vpWidth) / 2, (height - vpHeight) / 2,
-                    vpWidth, vpHeight);
+            float zoom = Math.max(1.0f, Math.min(5.0f, displayZoom));
+            float scaleX = Math.max(0.0001f, halfWidth * zoom);
+            float scaleY = Math.max(0.0001f, halfHeight * zoom);
+            float offsetX = displayPanX / (width * 0.5f);
+            float offsetY = -displayPanY / (height * 0.5f);
 
             GLES20.glUseProgram(program);
+            GLES20.glUniform2f(uDisplayScale, scaleX, scaleY);
+            GLES20.glUniform2f(uDisplayOffset, offsetX, offsetY);
             GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0);
             GLES20.glUniform1i(uLutEnabled, (lutEnabled && lutTextureId != 0) ? 1 : 0);
             GLES20.glUniform1f(uLutSize, Math.max(2, lutDataSize));
@@ -1080,6 +1118,12 @@ public class LutVideoView extends GLSurfaceView {
                 videoAspect = aspect;
                 requestRender();
             }
+        }
+
+        void setDisplayTransform(float zoom, float panX, float panY) {
+            displayZoom = Math.max(1.0f, Math.min(5.0f, zoom));
+            displayPanX = panX;
+            displayPanY = panY;
         }
 
         void clearVideoAspect() {

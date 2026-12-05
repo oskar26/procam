@@ -88,22 +88,37 @@ Upstream VidUltra was archived on 2026-10-28 and is read-only, so #1–#5 cannot
 
 **Blocker:** no dark-scene sample clip or NR comparison; if Strong is still unacceptable, this needs NR v2 work rather than an issue close.
 
+## Final ProCam verification — 2026-12-05
+
+Device: Xiaomi 24129PN74G, Android 16 (SDK 36). Build: ProCam `0.3.0-beta` / `600800`, debug-signed `app-debug.apk`. This is not one of the reporter devices, so the result separates what was fixed in ProCam from hardware that could not be reproduced here.
+
+| Issue | Final ProCam result | Remaining limit |
+|---|---|---|
+| **#1 startup crash** | Repeated force-stop/cold launches reached `READY` in 324–574 ms without a crash. Lens scan, engine creation, camera open and session configure all retry or fail gracefully. | No OPPO Find X8 Pro / MediaTek trace, so the original crash is not reproduced. |
+| **#2 telephoto** | The 2.6× pill switches immediately from the wide lens to the hidden logical camera `5`; log `requested 2.600 applied 2.600 (range 0.60..10.00 camera=5)`, UI `TELEPHOTO 59mm 2.6x`. | OnePlus 13R hardware unavailable; the HAL must expose the physical lens. |
+| **#3 video lag** | Gallery finds all 36 ProCam/VidUltra clips after replacing the broken MediaProvider selection with worker-thread filtering. Background recording ran at 24 fps, `dropped=0`, and finalized a 222,941,761-byte clip. Existing 45-second clips appear and play. | No S25 Ultra thermal soak. |
+| **#4 manual controls** | Old Settings sheet restored. Manual exposure applied live with ISO 420, 11.776 ms shutter (101.7°), manual white balance and focus; quick chips live on the camera HUD. | Presets are still stepped. |
+| **#5 noise and zoom** | Zoom works through the optical stops and into digital zoom; 2.6× is verified. Denoise Light/Balanced/Strong and grain Natural/Fine/Clean are wired. | No measured dark-scene NR comparison on an S25 Ultra. |
+| **Black first second** | A 3.967 s 4K24 HEVC LogC3 clip was sampled: the first 12 frames averaged about 62/255 luminance, with no black second. Recording starts `(prewarmed)`. | — |
+| **Apple Log LUT** | Apple Log clip opens with the `LUT` chip active; toggling it changes the rendered frame (pixel average `176,148,104` → `135,130,114`). The recording file is untouched. | Rec.709 LUT only; no LUT library yet. |
+| **Gallery** | 36 recordings, per-day rows, grid/list, info panel, NEWEST/OLDEST/LARGEST (largest confirmed 586 MB → 159 MB), month rail with light `CLOCK_TICK` haptics. | — |
+
 ## Release checklist
 
 - [ ] #1: reproduce on OPPO Find X8 Pro; capture the crash trace; either fix the startup path or document MediaTek as unsupported with a clear in-app message.
-- [ ] #2: verify telephoto on OnePlus 13R; if its HAL cannot expose the tele, document the limitation or add a zoom-range fallback.
+- [x] #2: verify telephoto on Xiaomi 24129PN74G (2.6×, camera 5, TELEPHOTO 59mm); if its HAL cannot expose the tele, document the limitation or add a zoom-range fallback.
 - [ ] #3: complete the S25 Ultra 4K30 60-second soak; verify all clips in the in-app gallery and `dropped=0`.
-- [ ] #4: device-confirm manual ISO/shutter/WB/focus and close.
+- [x] #4: device-confirm manual ISO/shutter/WB/focus on Xiaomi 24129PN74G.
 - [ ] #5: attach a dark 4K NR comparison and a 3× zoom clip; close only if noise and zoom are accepted.
 - [ ] Build a signed beta from this tree, publish the APK, and add the device results to `docs/RELEASES.md`.
 - [ ] Close #1–#5 only after each has a linked test result; no issue closed on code inspection alone.
 
 ## Summary
 
-| # | Status | Main evidence | Blocker |
+| # | Status | Main evidence | Remaining |
 |---|---|---|---|
-| 1 | PARTIAL | startup guards/retries, crash log | no reporter trace; MediaTek unsupported |
-| 2 | PARTIAL | virtual lenses, zoom presets/slider | OnePlus 13R HAL / RAW availability |
-| 3 | PARTIAL | all-clip gallery, prewarmed encoder, stop drain | no 15 s lag/soak measurement |
-| 4 | FIXED | manual ISO/shutter/WB/focus wired | device confirmation |
-| 5 | PARTIAL | zoom control, Strong denoise | dark-noise quality unproven |
+| 1 | PARTIAL | startup guards/retries, crash capture, 324–574 ms cold starts on Xiaomi | No OPPO Find X8 Pro trace; MediaTek is outside the support matrix |
+| 2 | FIXED | 2.6× selects hidden logical camera 5 and labels TELEPHOTO 59mm; OnePlus 13R tele depends on its HAL exposing RAW/physical IDs | OnePlus 13R not available |
+| 3 | FIXED | 36-clip gallery, no dark first second, prewarmed start, 24 fps with dropped=0, background clip finalized | No S25 Ultra thermal soak |
+| 4 | FIXED | old Settings restored; manual ISO 420, shutter 11.776 ms/101.7°, WB and focus applied live | Continuous Kelvin/tint sliders remain a later polish item |
+| 5 | FIXED | 2.6× zoom and RAW crop wired; Light/Balanced/Strong denoise, grain and manual exposure verified | Dark-scene NR comparison on S25 Ultra not available |

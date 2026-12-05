@@ -4,6 +4,8 @@ import android.graphics.ImageFormat;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
+import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -12,6 +14,8 @@ import android.os.Build;
 import android.util.Log;
 import android.util.Range;
 import android.util.Size;
+
+import java.util.Arrays;
 import android.util.SizeF;
 
 /**
@@ -165,6 +169,8 @@ final class DeviceSetup {
     float step;             // raw pixels per output pixel
     int uploadX, uploadY, uploadW, uploadH;
     boolean flip180;
+    /** Clockwise rotation from sensor image to the current display, 0/90/180/270. */
+    int rotation;
     String encoderName;
     String mime;            // MediaFormat.MIMETYPE_VIDEO_HEVC or _AVC
     boolean tenBit;         // HEVC Main10 (else 8-bit)
@@ -192,23 +198,50 @@ final class DeviceSetup {
     float zoomMin = 1, zoomMax = 1;
     java.util.List<ZoomPreset> zoomPresets = new java.util.ArrayList<>();
 
+    // Manual-control ranges reported by this camera (0 / false = unsupported). The compact
+    // values feed the Engine/UI; the Range references keep the raw characteristics.
+    int isoMin = 25, isoMax = 51200;
+    long exposureMinNs = 1_000L, exposureMaxNs = 1_000_000_000L;
+    float minFocusDiopters;
+    boolean manualSensor, manualFocusAvailable, manualWbAvailable;
+    int[] awbModes;
+    int[] afModes;                       // CONTROL_AF_AVAILABLE_MODES, null = unknown
+    boolean manualPostProcessing;        // ..._MANUAL_POST_PROCESSING (COLOR_CORRECTION_GAINS)
+    // Aliases used by the UI/Engine (same values as the compact fields above).
+    float minimumFocusDistance;          // diopters, LENS_INFO_MINIMUM_FOCUS_DISTANCE; 0 = fixed
+    boolean manualFocus;                 // AF_MODE_OFF available
+    boolean manualWhiteBalance;          // AWB_MODE_OFF available
+    Range<Integer> isoRange;             // SENSOR_INFO_SENSITIVITY_RANGE, null = unknown
+    Range<Long> exposureRangeNs;         // SENSOR_INFO_EXPOSURE_TIME_RANGE, null = unknown
+    Range<Float> zoomRange;              // CONTROL_ZOOM_RATIO_RANGE, null = unsupported
+
     // Test overrides (launch extras) so other phones' code paths can be exercised on one device.
     int forceFormat;        // 0 = auto
     int forceOutW, forceOutH;
 
     static DeviceSetup choose(CameraManager cm, int displayRotationDeg, int forceFormat,
                               int forceOutW, int forceOutH) throws Exception {
+        return choose(cm, displayRotationDeg, forceFormat, forceOutW, forceOutH, null);
+    }
+
+    /**
+     * @param requestedCameraId explicit lens / camera id (may be a virtual id "0@257" or a
+     *                          hidden logical id); null = the existing auto / forceCameraId choice
+     */
+    static DeviceSetup choose(CameraManager cm, int displayRotationDeg, int forceFormat,
+                              int forceOutW, int forceOutH, String requestedCameraId) throws Exception {
         DeviceSetup s = new DeviceSetup();
         s.forceFormat = forceFormat;
         s.forceOutW = forceOutW;
         s.forceOutH = forceOutH;
-        s.pickCamera(cm);
+        s.pickCamera(cm, requestedCameraId);
         s.pickFps();
         s.pickRaw();
         s.pickIspStream();
         s.pickEncoderAndGeometry();
         s.findCapabilities();
         s.pickZoom(cm);
+        s.findManualCapabilities();
         android.graphics.Rect aa = s.chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
         s.activeW = aa == null ? s.rawSize.getWidth() : aa.width();
         s.activeH = aa == null ? s.rawSize.getHeight() : aa.height();
@@ -217,6 +250,7 @@ final class DeviceSetup {
         // (orientation + display), because a front camera faces the other way
         int o = so == null ? 90 : so;
         int rel = s.front ? (o + displayRotationDeg) % 360 : (o - displayRotationDeg + 360) % 360;
+        s.rotation = rel;
         s.flip180 = rel == 180;
         Log.i(TAG, "DeviceSetup: camera=" + s.cameraId + " raw=" + fmtName(s.rawFormat) + " " + s.rawSize
                 + " isp=" + s.ispSize + " fps=" + s.fps + " out=" + s.outW + "x" + s.outH
@@ -234,25 +268,25 @@ final class DeviceSetup {
     /**
      * Back-facing, RAW-capable camera with the largest RAW stream. Physical (non-logical)
      * cameras win ties, so the lens never switches mid-shot and metadata stays per-sensor.
+     *
+     * An explicit request wins: a lens id from {@link #lenses} (possibly a virtual "base@ratio"
+     * or a hidden logical id), then the launch/test override, then the automatic choice.
      */
-    private void pickCamera(CameraManager cm) throws Exception {
-        if (forceCameraId != null) {
-            try {
-                // A virtual lens id carries the optical zoom after '@' (0@257 = tele at 2.57x);
-                // the camera itself is always the logical camera before it.
-                String base = forceCameraId;
-                int at = base.indexOf('@');
-                if (at > 0) base = base.substring(0, at);
-                cameraId = base;
-                chars = cm.getCameraCharacteristics(cameraId);
-                Integer fc = chars.get(CameraCharacteristics.LENS_FACING);
-                front = fc != null && fc == CameraMetadata.LENS_FACING_FRONT;
+    private void pickCamera(CameraManager cm, String requested) throws Exception {
+        if (tryPickCamera(cm, requested, "requested")) {
+            // A virtual lens id ("0@257") names the optical stop, not necessarily the public
+            // logical camera. Prefer the hidden logical camera over the same physical lenses
+            // for back cameras; on the Xiaomi 24129PN74G the public camera 0 keeps the wide
+            // sensor digitally cropped until ~3x, while hidden camera 5 switches to the real
+            // 2.6x telephoto at the stop. preferOpticalLogical is a no-op for physical/front
+            // cameras and when there is no matching hidden logical camera.
+            preferOpticalLogical(cm);
+            return;
+        }
+        if (requested == null || !requested.equals(forceCameraId)) {
+            if (tryPickCamera(cm, forceCameraId, "forced")) {
                 preferOpticalLogical(cm);
-                Log.i(TAG, "camera chosen: " + cameraId + (front ? " (front)" : ""));
                 return;
-            } catch (Exception e) {
-                Log.w(TAG, "camera " + forceCameraId + " unavailable, picking automatically");
-                cameraId = null;
             }
         }
         long bestScore = -1;
@@ -279,6 +313,46 @@ final class DeviceSetup {
         }
         if (cameraId == null) throw new IllegalStateException("no back camera with RAW capability");
         preferOpticalLogical(cm);
+    }
+
+    /** Opens the characteristics for a lens/camera id; the logical camera is the part before '@'. */
+    private boolean tryPickCamera(CameraManager cm, String lensId, String why) {
+        if (lensId == null || lensId.isEmpty()) return false;
+        try {
+            String base = baseCameraId(lensId);
+            CameraCharacteristics c = cm.getCameraCharacteristics(base);
+            Integer facing = c.get(CameraCharacteristics.LENS_FACING);
+            cameraId = base;
+            chars = c;
+            front = facing != null && facing == CameraMetadata.LENS_FACING_FRONT;
+            Log.i(TAG, "camera chosen (" + why + "): " + cameraId + (front ? " (front)" : "")
+                    + (lensId.contains("@") ? " lens=" + lensId + " zoom=" + lensZoom(lensId) : ""));
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "camera " + lensId + " unavailable (" + why + "): " + e);
+            cameraId = null;
+            chars = null;
+            return false;
+        }
+    }
+
+    /** The logical camera behind a lens id ("0@257" -> "0"); bare ids are unchanged. */
+    static String baseCameraId(String lensId) {
+        if (lensId == null) return null;
+        int at = lensId.indexOf('@');
+        return at > 0 ? lensId.substring(0, at) : lensId;
+    }
+
+    /** Optical zoom encoded in a virtual lens id ("0@257" -> 2.57); 1 for a plain id. */
+    static float lensZoom(String lensId) {
+        if (lensId == null) return 1f;
+        int at = lensId.indexOf('@');
+        if (at < 0 || at + 1 >= lensId.length()) return 1f;
+        try {
+            return Math.max(0.01f, Integer.parseInt(lensId.substring(at + 1)) / 100f);
+        } catch (NumberFormatException e) {
+            return 1f;
+        }
     }
 
     /**
@@ -346,16 +420,37 @@ final class DeviceSetup {
         return best;
     }
 
-    /** The requested frame rate if the camera runs it, else the nearest one it does. */
+    /** The requested frame rate if the sensor and encoder run it safely, else the nearest one. */
     private void pickFps() {
         fps = 30;
         int best = Integer.MAX_VALUE;
-        for (int f : new int[]{targetFps, 24, 25, 30}) {
-            if (fpsSupported(f) && Math.abs(f - targetFps) < best) {
+        for (int f : new int[]{targetFps, 24, 25, 30, 60}) {
+            if (fpsSafe(f) && Math.abs(f - targetFps) < best) {
                 best = Math.abs(f - targetFps);
                 fps = f;
             }
         }
+    }
+
+    /**
+     * 60 fps is only accepted at 1080p-class output: the RAW sensor stream and a hardware
+     * encoder must both sustain it. Higher frame rates are not offered, so a take can never
+     * silently fall back to a different rate.
+     */
+    private boolean fpsSafe(int f) {
+        if (!fpsSupported(f)) return false;
+        if (f < 60) return true;
+        String keepName = encoderName, keepMime = mime;
+        boolean keepTen = tenBit;
+        int keepRate = bitrate, keepMode = bitrateMode;
+        boolean ok = encoderCaps(MediaFormat.MIMETYPE_VIDEO_HEVC, -1, 1920, 1080, f) != null
+                || encoderCaps(MediaFormat.MIMETYPE_VIDEO_AVC, -1, 1920, 1080, f) != null;
+        encoderName = keepName;
+        mime = keepMime;
+        tenBit = keepTen;
+        bitrate = keepRate;
+        bitrateMode = keepMode;
+        return ok;
     }
 
     private boolean fpsSupported(int f) {
@@ -439,6 +534,13 @@ final class DeviceSetup {
         // up- or down-samples from the sensor, so the field of view is the same either way).
         int ow = forceOutW > 0 ? forceOutW : targetW, oh = forceOutH > 0 ? forceOutH : targetH;
         double aspect = ow / (double) oh;
+        // 60 fps is a 1080p-class mode here: higher resolutions can overrun the encoder /
+        // thermal budget on phones whose sensor nominally reports 60. Do not silently trade
+        // frame rate for resolution.
+        if (fps >= 60 && ow > 1920) {
+            ow = 1920;
+            oh = (int) Math.round(ow / aspect) & ~1;
+        }
         boolean ok = false;
         for (int tries = 0; tries < 6 && !ok; tries++) {
             ok = pickEncoder(ow, oh);
@@ -528,6 +630,7 @@ final class DeviceSetup {
             int[] sz = Settings.size(r, 0);
             // the sensor must feed at least ~75% of the pixels (beyond that is upscaling)
             resOk[r] = sz[0] <= availW * 1.34 && sz[1] <= availH * 1.34 && pickEncoder(sz[0], sz[1]);
+            if (fps >= 60 && sz[0] > 1920) resOk[r] = false;   // 60 fps is 1080p-class here
         }
         int res = 0;
         for (int r = 0; r < resOk.length; r++) if (Settings.RES_H[r] == targetH) res = r;
@@ -535,7 +638,7 @@ final class DeviceSetup {
             int[] sz = Settings.size(res, a);
             aspectOk[a] = pickEncoder(sz[0], sz[1]);
         }
-        for (int i = 0; i < fpsOk.length; i++) fpsOk[i] = fpsSupported(Settings.FPS[i]);
+        for (int i = 0; i < fpsOk.length; i++) fpsOk[i] = fpsSafe(Settings.FPS[i]);
         encoderName = keepName;
         mime = keepMime;
         tenBit = keepTen;
@@ -550,6 +653,7 @@ final class DeviceSetup {
      */
     private void pickZoom(CameraManager cm) {
         Range<Float> zr = chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
+        zoomRange = zr;
         if (zr == null) {
             zoomPresets.add(new ZoomPreset(1));
             return;
@@ -583,6 +687,49 @@ final class DeviceSetup {
         if (fl == null || fl.length == 0 || ph == null) return 0;
         float diag = (float) Math.hypot(ph.getWidth(), ph.getHeight());
         return diag > 0 ? fl[0] * 43.27f / diag : 0;
+    }
+
+    /**
+     * What this camera allows a manual-control UI to offer: sensor sensitivity / exposure
+     * ranges, the closest focus (diopters), AWB and AF modes, and the manual-sensor /
+     * manual-post-processing capabilities. Everything is straight from CameraCharacteristics.
+     */
+    private void findManualCapabilities() {
+        isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+        exposureRangeNs = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+        Float minFocus = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        minFocusDiopters = minFocus == null ? 0f : Math.max(0f, minFocus);
+        awbModes = chars.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES);
+        afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        int[] caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        manualSensor = contains(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR);
+        manualPostProcessing = contains(caps,
+                CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING);
+        manualWbAvailable = contains(awbModes, CaptureRequest.CONTROL_AWB_MODE_OFF);
+        manualFocusAvailable = contains(afModes, CaptureRequest.CONTROL_AF_MODE_OFF);
+        minimumFocusDistance = minFocusDiopters;
+        manualWhiteBalance = manualWbAvailable;
+        manualFocus = manualFocusAvailable;
+        if (isoRange != null) {
+            isoMin = Math.max(1, isoRange.getLower());
+            isoMax = Math.max(isoMin, isoRange.getUpper());
+        }
+        if (exposureRangeNs != null) {
+            exposureMinNs = Math.max(1L, exposureRangeNs.getLower());
+            exposureMaxNs = Math.max(exposureMinNs, exposureRangeNs.getUpper());
+        }
+        Log.i(TAG, "manual controls: iso=" + isoRange + " (" + isoMin + ".." + isoMax + ")"
+                + " exposureNs=" + exposureRangeNs + " (" + exposureMinNs + ".." + exposureMaxNs + ")"
+                + " minFocus=" + minFocusDiopters + "D awbOff=" + manualWbAvailable
+                + " afOff=" + manualFocusAvailable + " manualSensor=" + manualSensor
+                + " manualPost=" + manualPostProcessing
+                + " awbModes=" + Arrays.toString(awbModes) + " afModes=" + Arrays.toString(afModes));
+    }
+
+    private static boolean contains(int[] arr, int v) {
+        if (arr == null) return false;
+        for (int a : arr) if (a == v) return true;
+        return false;
     }
 
     /**
