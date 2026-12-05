@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 /**
  * Output colour spaces: camera log curves and their gamuts, from the manufacturers' published

@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 import android.graphics.ImageFormat;
 import android.hardware.camera2.CameraCharacteristics;
@@ -19,7 +19,7 @@ import android.util.SizeF;
  * output size / crop / scale, and which hardware HEVC Main10 encoder.
  */
 final class DeviceSetup {
-    private static final String TAG = "VIDULTRA";
+    private static final String TAG = "PROCAM";
 
     // Requested output (from Settings); the closest the phone supports is used.
     static int targetW = 3840, targetH = 2160, targetFps = 24;

@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 /** Camera-to-world orientation over time; implemented by {@link Gyro} and by the simulator. */
 interface OrientationSource {

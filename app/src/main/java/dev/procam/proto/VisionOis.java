@@ -1,4 +1,4 @@
-package dev.vidultra.proto;
+package dev.procam.proto;
 
 /**
  * Measures the image motion the gyro cannot explain, from the picture: what a hidden OIS lens
