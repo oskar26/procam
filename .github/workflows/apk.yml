@@ -1,0 +1,140 @@
+name: APK
+
+# Baut bei jedem Push und jedem Pull Request eine frische APK und hängt sie an den
+# Workflow-Run. Getaggte Releases bekommen zusätzlich ein GitHub-Release mit der APK.
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+# Ein neuer Push auf denselben Branch bricht den alten Lauf ab.
+concurrency:
+  group: apk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write        # für das Anhängen an getaggte Releases
+  actions: read
+
+jobs:
+  build:
+    name: APK bauen
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Auschecken
+        uses: actions/checkout@v4
+
+      - name: JDK 17 einrichten
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle-Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('gradle/wrapper/gradle-wrapper.properties', '**/*.gradle', 'gradle.properties') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: 'Android-SDK einrichten'
+        uses: android-actions/setup-android@v3
+
+      - name: 'Signaturschlüssel vorbereiten (nur wenn hinterlegt)'
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.PROCAM_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.PROCAM_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.PROCAM_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.PROCAM_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "Kein Keystore hinterlegt -> Release wird mit dem Debug-Key signiert."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/signing"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/signing/procam.jks"
+          cat > "$RUNNER_TEMP/signing/signing.properties" <<EOF
+          storeFile=$RUNNER_TEMP/signing/procam.jks
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "props=$RUNNER_TEMP/signing/signing.properties" >> "$GITHUB_OUTPUT"
+
+      - name: 'Release-APK bauen'
+        env:
+          SIGNING_PROPS: ${{ steps.signing.outputs.props }}
+        run: |
+          if [ -n "$SIGNING_PROPS" ]; then
+            ./gradlew --no-daemon assembleRelease -Pprocam.signing="$SIGNING_PROPS"
+          else
+            ./gradlew --no-daemon assembleRelease
+          fi
+
+      - name: 'APK einsammeln'
+        id: apk
+        run: |
+          set -euo pipefail
+          SRC=$(find app/build/outputs/apk/release -name '*.apk' -print -quit)
+          if [ -z "$SRC" ]; then
+            echo "::error::Keine APK gefunden. Build-Ausgabe prüfen."
+            exit 1
+          fi
+          VERSION=$(grep -oP "versionName\s*=\s*'\K[^']+" app/build.gradle)
+          SHORT=${GITHUB_SHA::7}
+          NAME="ProCam-${VERSION}-${SHORT}.apk"
+          mkdir -p dist
+          cp "$SRC" "dist/$NAME"
+          {
+            echo "name=$NAME"
+            echo "path=dist/$NAME"
+            echo "version=$VERSION"
+            echo "size=$(du -h "dist/$NAME" | cut -f1)"
+          } >> "$GITHUB_OUTPUT"
+          echo "Gebaut: $NAME ($(du -h "dist/$NAME" | cut -f1))"
+
+      - name: 'Prüfsumme erzeugen'
+        run: cd dist && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
+
+      - name: 'APK und Prüfsumme an den Workflow-Run anhängen'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProCam-APK-${{ github.sha }}
+          path: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: 'Bei Tag: Release mit APK veröffentlichen'
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.apk
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+
+      - name: Zusammenfassung
+        run: |
+          {
+            echo "### ProCam APK"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Datei | \`${{ steps.apk.outputs.name }}\` |"
+            echo "| Version | \`${{ steps.apk.outputs.version }}\` |"
+            echo "| Größe | ${{ steps.apk.outputs.size }} |"
+            echo "| Commit | \`${{ github.sha }}\` |"
+            echo "| Signierung | ${{ steps.signing.outputs.enabled == 'true' && 'eigener Release-Key' || 'Debug-Key' }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
