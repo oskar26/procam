@@ -1,0 +1,869 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ProCam - RAW video for Android</title>
+  <meta name="description" content="ProCam reads Camera2 RAW sensor frames, develops every frame on the GPU with OpenGL ES 3.1, and records 10-bit HEVC Main10 with gyro stabilization, temporal noise reduction, and 14 log and HDR profiles.">
+  <meta name="theme-color" content="#0c0e11">
+  <meta name="color-scheme" content="dark">
+  <link rel="canonical" href="https://oskar26.github.io/procam/">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="preload" href="assets/fonts/instrument-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/ibm-plex-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="ProCam - RAW video for Android">
+  <meta property="og:description" content="Camera2 RAW sensor frames developed on the GPU into 10-bit HEVC. Gyro stabilization with 0.6 s look-ahead, 14 log and HDR profiles, zero artificial sharpening.">
+  <meta property="og:url" content="https://oskar26.github.io/procam/">
+  <meta property="og:image" content="https://oskar26.github.io/procam/assets/screenshots/viewfinder.jpg">
+  <meta property="og:image:width" content="1440">
+  <meta property="og:image:height" content="654">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "ProCam",
+    "softwareVersion": "0.3.0-beta",
+    "operatingSystem": "Android 13+",
+    "applicationCategory": "MultimediaApplication",
+    "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+    "isAccessibleForFree": true,
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    },
+    "url": "https://oskar26.github.io/procam/",
+    "downloadUrl": "https://github.com/oskar26/procam/releases",
+    "codeRepository": "https://github.com/oskar26/procam",
+    "description": "Open-source Android camera app that develops RAW10, RAW12, and RAW16 frames on the GPU into 10-bit HEVC Main10 video."
+  }
+  </script>
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#top">Skip to content</a>
+
+  <header class="site-header" id="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="ProCam home">
+        <img src="assets/icon.svg" alt="" width="30" height="30">
+        <span class="brand-name">ProCam</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary sections">
+        <a href="#picture">Picture</a>
+        <a href="#motion">Motion</a>
+        <a href="#log">Log</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#specs">Specs</a>
+        <a href="#requirements">Requirements</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="button button-primary button-sm" href="https://github.com/oskar26/procam/releases">
+          <svg class="icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z"/></svg>
+          <span>Download</span>
+        </a>
+        <button class="icon-button nav-toggle" id="nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="mobile-nav">
+          <svg class="icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M224,128a8,8,0,0,1-8,8H40a8,8,0,0,1,0-16H216A8,8,0,0,1,224,128ZM40,72H216a8,8,0,0,0,0-16H40a8,8,0,0,0,0,16ZM216,184H40a8,8,0,0,0,0,16H216a8,8,0,0,0,0-16Z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <dialog class="mobile-nav" id="mobile-nav" aria-label="Mobile navigation">
+    <div class="mobile-nav-head">
+      <a class="brand" href="#top">
+        <img src="assets/icon.svg" alt="" width="28" height="28">
+        <span class="brand-name">ProCam</span>
+      </a>
+      <button class="icon-button" id="nav-close" type="button" aria-label="Close navigation menu">
+        <svg class="icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg>
+      </button>
+    </div>
+    <nav class="mobile-nav-links" aria-label="Mobile sections">
+      <a href="#picture">Picture</a>
+      <a href="#motion">Motion</a>
+      <a href="#log">Log and colour</a>
+      <a href="#screenshots">Screenshots</a>
+      <a href="#specs">Specs</a>
+      <a href="#requirements">Requirements</a>
+      <a href="#support">Diagnostics</a>
+    </nav>
+    <div class="mobile-nav-foot">
+      <a class="button button-primary" href="https://github.com/oskar26/procam/releases">Download APK</a>
+      <a class="button button-ghost" href="https://github.com/oskar26/procam">Source on GitHub</a>
+    </div>
+  </dialog>
+
+  <main id="top">
+
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-top enter-up">
+          <div class="hero-headline">
+            <h1>Shot from the sensor, not the phone&rsquo;s video pipeline.</h1>
+          </div>
+          <div class="hero-side">
+            <p class="hero-lede">
+              Phone cameras push every video through sharpening, smoothing, and HDR tone curves you cannot turn off.
+              ProCam reads Camera2 RAW frames directly, develops each frame on the GPU, and writes finished 10-bit HEVC files ready to play or grade.
+            </p>
+            <div class="hero-actions">
+              <a class="button button-primary" href="https://github.com/oskar26/procam/releases">
+                <svg class="icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z"/></svg>
+                <span>Download APK</span>
+              </a>
+              <a class="button button-ghost" href="https://github.com/oskar26/procam">
+                <span>Source on GitHub</span>
+                <svg class="icon icon-muted" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M200,64V168a8,8,0,0,1-16,0V83.31L69.66,197.66a8,8,0,0,1-11.32-11.32L172.69,72H88a8,8,0,0,1,0-16H192A8,8,0,0,1,200,64Z"/></svg>
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <figure class="media-stage hero-stage enter-up enter-delay">
+          <div class="media-frame">
+            <img src="assets/screenshots/viewfinder.jpg" alt="ProCam landscape viewfinder showing a mountain ridge in fog with live histogram, 24 mm lens chip, Rec.709 badge, record button, and bottom exposure readout bar" width="1440" height="654" fetchpriority="high" decoding="sync">
+          </div>
+          <figcaption class="readout-bar" aria-label="Captured frame parameters">
+            <span class="readout-caption">Live viewfinder with all readouts placed in the bar below the image.</span>
+            <dl class="readout-cells">
+              <div><dt>Look</dt><dd>Rec.709</dd></div>
+              <div><dt>Lens</dt><dd>24 mm</dd></div>
+              <div><dt>Format</dt><dd>4K 24 fps</dd></div>
+              <div><dt>Shutter</dt><dd>1/100 s (86&deg;)</dd></div>
+              <div><dt>ISO</dt><dd>118</dd></div>
+              <div><dt>WB</dt><dd>5600 K</dd></div>
+            </dl>
+          </figcaption>
+        </figure>
+
+        <div class="compat-strip enter-up enter-delay-2" role="note">
+          <svg class="icon compat-icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M128,24A104,104,0,1,0,232,128,104.11,104.11,0,0,0,128,24Zm0,192a88,88,0,1,1,88-88A88.1,88.1,0,0,1,128,216Zm16-40a8,8,0,0,1-8,8,16,16,0,0,1-16-16V128a8,8,0,0,1,0-16,16,16,0,0,1,16,16v40A8,8,0,0,1,144,176ZM112,84a12,12,0,1,1,12,12A12,12,0,0,1,112,84Z"/></svg>
+          <p>
+            <strong>Hardware notice.</strong>
+            Free and GPL-3.0 open source with zero accounts or telemetry. Requires Android 13+ and Snapdragon 8 Gen 2 or newer;
+            MediaTek and Exynos chips are unsupported due to hardware RAW pipeline limits. Currently in beta.
+            <a href="#requirements">Check requirements</a>.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Picture & GPU Pipeline -->
+    <section class="band band-surface" id="picture">
+      <div class="container">
+        <div class="band-intro reveal">
+          <h2>Developed in-app, frame by frame.</h2>
+          <p class="band-lede">
+            Instead of dumping gigabytes of raw sensor frames to convert later on a desktop,
+            ProCam runs the full cinema development chain live on the phone&rsquo;s GPU using OpenGL&nbsp;ES&nbsp;3.1 and saves a standard MP4 file.
+          </p>
+        </div>
+
+        <ol class="pipeline reveal" aria-label="GPU image development pipeline">
+          <li>
+            <span class="pipe-index">1</span>
+            <h3>Sensor RAW</h3>
+            <p>Reads <code>RAW12</code>, <code>RAW10</code>, or <code>RAW16</code>, preferring 12-bit when the sensor offers it. Applies black/white levels and a 3.0&sigma; pre-demosaic spike filter.</p>
+          </li>
+          <li>
+            <span class="pipe-index">2</span>
+            <h3>Demosaic and colour</h3>
+            <p>5&times;5 Malvar-He-Cutler demosaic, highlight reconstruction, lens shading correction, and the lens&rsquo;s DNG colour matrices into scene-linear ARRI Wide Gamut&nbsp;3.</p>
+          </li>
+          <li>
+            <span class="pipe-index">3</span>
+            <h3>Stabilize and warp</h3>
+            <p>Encodes to a LogC3 intermediate, corrects per-row rolling shutter across 32 row bands with Brown lens distortion, and resamples with Mitchell-Netravali filtering.</p>
+          </li>
+          <li>
+            <span class="pipe-index">4</span>
+            <h3>Noise and grain</h3>
+            <p>Ping-pong <code>RGBA16F</code> temporal averaging gated by a motion mask and 0.3&nbsp;s decay memory, plus two-pass bilateral chroma filtering. Zero artificial sharpening.</p>
+          </li>
+          <li>
+            <span class="pipe-index">5</span>
+            <h3>Tone and encode</h3>
+            <p>Outputs either the ACES filmic Rec.709 auto look or one of 14 log and HDR profiles straight to a hardware 10-bit HEVC Main10 encoder (or H.264 8-bit).</p>
+          </li>
+        </ol>
+
+        <div class="picture-grid reveal">
+          <figure class="media-stage">
+            <div class="media-frame">
+              <img src="assets/screenshots/recording.jpg" alt="ProCam recording at 4K 24 fps with active red timer, audio meter, 6100 K white balance, and battery readout" width="1440" height="654" loading="lazy" decoding="async">
+            </div>
+            <figcaption class="simple-caption">
+              <span>While recording, the timer switches to red with live audio levels; the rest of the interface stays fixed.</span>
+              <span class="mono-meta">4K 24 fps / 00:00:04</span>
+            </figcaption>
+          </figure>
+
+          <div class="pillar-stack">
+            <div class="pillar">
+              <h3>Rec.709 auto look</h3>
+              <p>
+                Built on a luminance-weighted ACES filmic S-curve so hues hold steady as brightness rises, blending to per-channel in bright highlights for a soft roll-off to white.
+                Optional dynamic local tone mapping works in both Rec.709 and Log.
+              </p>
+            </div>
+            <div class="pillar">
+              <h3>Real sensor grain kept, never added</h3>
+              <p>
+                Denoise scales temporal history to motion and darkness:
+                <strong>Light</strong> (3-4 frames), <strong>Balanced</strong> (4-8 frames), or <strong>Strong</strong> (6-12 frames).
+                The grain setting preserves a share of each frame&rsquo;s own luminance texture:
+                <strong>Natural</strong> (35%), <strong>Fine</strong> (20%), or <strong>Clean</strong> (8%).
+              </p>
+            </div>
+            <div class="pillar">
+              <h3>Auto and manual controls together</h3>
+              <p>
+                Shoot with smooth auto exposure and tap-to-focus, or adjust ISO, shutter speed or angle, white balance (2000-10000&nbsp;K and tint), EV compensation, and focus dioptres directly on the HUD.
+                Stepped presets live in Settings alongside AE/AF lock.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Motion & Stabilization -->
+    <section class="band" id="motion">
+      <div class="container">
+        <div class="motion-layout">
+          <figure class="media-stage reveal">
+            <div class="media-frame">
+              <img src="assets/screenshots/motion.jpg" alt="Motion settings sheet showing stabilization with rolling-shutter correction enabled, 180 degree shutter enabled, and 50 Hz anti-flicker selected" width="1440" height="654" loading="lazy" decoding="async">
+            </div>
+            <figcaption class="simple-caption">
+              <span>Stabilization runs on the recorded file while the viewfinder stays direct and unlagged.</span>
+              <span class="mono-meta">1.2&times; fixed crop</span>
+            </figcaption>
+          </figure>
+
+          <div class="motion-copy reveal">
+            <h2>Steady files. An honest viewfinder.</h2>
+            <p class="band-lede">
+              High-rate gyroscope samples share the camera&rsquo;s monotonic clock (<code>CLOCK_BOOTTIME</code>).
+              Frames wait briefly in camera buffers so the stabilizer can smooth toward upcoming motion instead of reacting late.
+              When you stop recording, held look-ahead frames drain cleanly so the tail of a take is never clipped off.
+            </p>
+
+            <dl class="metric-grid" aria-label="Stabilization parameters from source">
+              <div class="metric-cell">
+                <dt>Look-ahead window</dt>
+                <dd class="metric-value">0.6 s</dd>
+                <dd class="metric-note">Gaussian path smoothing (&sigma;&nbsp;=&nbsp;0.35&nbsp;s) with margin easing.</dd>
+              </div>
+              <div class="metric-cell">
+                <dt>Stabilization crop</dt>
+                <dd class="metric-value">1.2&times;</dd>
+                <dd class="metric-note">Fixed margin by default to avoid distracting zoom breathing.</dd>
+              </div>
+              <div class="metric-cell">
+                <dt>Rolling shutter</dt>
+                <dd class="metric-value">32 bands</dd>
+                <dd class="metric-note">Per-row orientation evaluated across frame height and interpolated.</dd>
+              </div>
+              <div class="metric-cell">
+                <dt>Vision OIS tracking</dt>
+                <dd class="metric-value">3 strips</dd>
+                <dd class="metric-note">Phase-correlated grey strips cancel hidden OIS lens drift and step bob.</dd>
+              </div>
+            </dl>
+
+            <p class="inline-note">
+              <strong>180&deg; shutter and anti-flicker.</strong> When the phone is steady, automatic 180&deg; shutter delivers natural motion blur matched to frame rate.
+              50&nbsp;Hz and 60&nbsp;Hz anti-flicker snaps the exposure cap to mains half-cycles (such as 1/100&nbsp;s or 1/60&nbsp;s) under artificial lighting.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Log & Colour (with real ColorSpaces.java transfer curve explorer) -->
+    <section class="band band-surface" id="log">
+      <div class="container">
+        <div class="log-header reveal">
+          <div>
+            <h2>Flat when you want to grade.</h2>
+            <p class="band-lede">
+              Fourteen manufacturer-specified transfer curves (13 log curves plus HLG BT.2100), each paired with its native colour gamut via 3&times;3 matrices from scene-linear ARRI Wide Gamut&nbsp;3 and Bradford chromatic adaptation where white points differ.
+              Turn on <strong>Show log as Rec.709</strong> to expose normally in the viewfinder while the file stays untouched log.
+            </p>
+          </div>
+          <div class="log-preview-pair">
+            <div class="segmented" role="group" aria-label="Log screenshot toggle">
+              <button type="button" id="log-shot-btn-toggle" aria-pressed="true" data-log-src="assets/screenshots/log.jpg" data-log-alt="Recording look set to Log with Show log as Rec.709 enabled">Monitor toggle</button>
+              <button type="button" id="log-shot-btn-list" aria-pressed="false" data-log-src="assets/screenshots/log-profiles.jpg" data-log-alt="Log profile picker showing ARRI LogC3, ARRI LogC4, Sony S-Log3, Panasonic V-Log, and Fujifilm F-Log">Profile list</button>
+            </div>
+            <div class="media-frame log-mini-frame">
+              <img id="log-shot-img" src="assets/screenshots/log.jpg" alt="Recording look set to Log with Show log as Rec.709 enabled" width="1440" height="654" loading="lazy" decoding="async">
+            </div>
+          </div>
+        </div>
+
+        <div class="curve-lab reveal" aria-label="Interactive transfer curve inspector">
+          <div class="curve-stage">
+            <div class="curve-stage-head">
+              <div>
+                <h3 id="curve-name">ARRI LogC3</h3>
+                <p class="curve-sub" id="curve-gamut">Native gamut: ARRI Wide Gamut 3</p>
+              </div>
+              <dl class="curve-readout">
+                <div>
+                  <dt>18% grey (10-bit)</dt>
+                  <dd id="curve-midgrey">400 / 1023 (39%)</dd>
+                </div>
+                <div>
+                  <dt>White point</dt>
+                  <dd id="curve-white">D65</dd>
+                </div>
+                <div>
+                  <dt>File tag</dt>
+                  <dd id="curve-tag">LogC3</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div class="curve-canvas-wrap">
+              <canvas id="curve-canvas" width="760" height="340" aria-label="Log transfer curve plot from minus 6 to plus 6 stops relative to 18 percent middle grey"></canvas>
+              <noscript>
+                <p class="curve-noscript">Enable JavaScript to inspect interactive transfer curves plotted from <code>ColorSpaces.java</code>. All 14 built-in profiles and their native gamuts are listed alongside.</p>
+              </noscript>
+            </div>
+
+            <div class="curve-legend">
+              <span class="legend-item legend-active">Selected profile</span>
+              <span class="legend-item legend-ref">ProCam Rec.709 filmic reference</span>
+              <span class="legend-item legend-mid">0 EV = 0.18 scene-linear grey</span>
+              <span class="legend-source" id="curve-probe">Move across plot to read code values</span>
+            </div>
+          </div>
+
+          <div class="curve-picker">
+            <p class="picker-title" id="profile-list-label">All 14 built-in profiles</p>
+            <div class="profile-grid" id="profile-grid" role="group" aria-labelledby="profile-list-label">
+              <button type="button" aria-pressed="true" data-curve="0"><span>ARRI LogC3</span><small>AWG3</small></button>
+              <button type="button" aria-pressed="false" data-curve="1"><span>ARRI LogC4</span><small>AWG4</small></button>
+              <button type="button" aria-pressed="false" data-curve="2"><span>Sony S-Log3</span><small>S-Gamut3.Cine</small></button>
+              <button type="button" aria-pressed="false" data-curve="3"><span>Panasonic V-Log</span><small>V-Gamut</small></button>
+              <button type="button" aria-pressed="false" data-curve="4"><span>Fujifilm F-Log</span><small>Rec.2020 / F-Gamut</small></button>
+              <button type="button" aria-pressed="false" data-curve="5"><span>Fujifilm F-Log2</span><small>Rec.2020 / F-Gamut</small></button>
+              <button type="button" aria-pressed="false" data-curve="6"><span>Canon Log 3</span><small>Cinema Gamut</small></button>
+              <button type="button" aria-pressed="false" data-curve="7"><span>Apple Log</span><small>Rec.2020</small></button>
+              <button type="button" aria-pressed="false" data-curve="8"><span>RED Log3G10</span><small>REDWideGamutRGB</small></button>
+              <button type="button" aria-pressed="false" data-curve="9"><span>DaVinci Intermediate</span><small>DWG</small></button>
+              <button type="button" aria-pressed="false" data-curve="10"><span>ACEScct</span><small>ACES AP1</small></button>
+              <button type="button" aria-pressed="false" data-curve="11"><span>Nikon N-Log</span><small>Rec.2020</small></button>
+              <button type="button" aria-pressed="false" data-curve="12"><span>DJI D-Log</span><small>DJI D-Gamut</small></button>
+              <button type="button" aria-pressed="false" data-curve="13"><span>HLG (BT.2100)</span><small>Rec.2020</small></button>
+            </div>
+            <p class="picker-foot">
+              Any curve can be paired with any of the 14 selectable gamuts, including four extra override targets:
+              <code>S-Gamut3</code>, <code>ACES AP0</code>, <code>P3-D65</code>, and <code>Rec.709</code>.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Lenses, Monitoring, Reliability & Gallery -->
+    <section class="band" id="workflow">
+      <div class="container">
+        <div class="band-intro reveal">
+          <h2>Built for longer takes, not quick demos.</h2>
+          <p class="band-lede">
+            Clean framing overlays, direct access to optical cameras, background recording, and a dedicated in-app gallery keep the workflow self-contained on the phone.
+          </p>
+        </div>
+
+        <div class="diptych reveal">
+          <article class="diptych-item">
+            <figure class="media-stage">
+              <div class="media-frame">
+                <img src="assets/screenshots/lenses.jpg" alt="ProCam lens picker listing Ultra Wide 16 mm, Wide 24 mm, and Front 24 mm with physical focal lengths" width="1440" height="654" loading="lazy" decoding="async">
+              </div>
+            </figure>
+            <h3>Every RAW-capable lens, by focal length</h3>
+            <p>
+              Lists every camera Camera2 exposes for RAW capture (ultra-wide, wide, telephoto, and front) with both 35&nbsp;mm equivalent and physical focal lengths.
+              On logical multi-cameras, the zoom rail snaps to the optical stops before continuing into digital zoom, including hidden OEM logical IDs where exposed.
+            </p>
+          </article>
+
+          <article class="diptych-item">
+            <figure class="media-stage">
+              <div class="media-frame">
+                <img src="assets/screenshots/focus.jpg" alt="Viewfinder showing yellow tap-to-focus reticle and exposure indicator over rocky terrain" width="1440" height="654" loading="lazy" decoding="async">
+              </div>
+            </figure>
+            <h3>Tap to focus, preview-only monitoring</h3>
+            <p>
+              Tap anywhere to set focus and exposure, with automatic reset when you move to a new scene or one-tap AE/AF lock.
+              Enable live histogram, rule-of-thirds grid, focus peaking (Classic, Neon, Ember across three sensitivities), overexposure zebra (95&nbsp;IRE), and red clipping warning (100&nbsp;IRE).
+              All overlays come from the existing ISP luma stream and never reach the recording.
+            </p>
+          </article>
+        </div>
+
+        <div class="workflow-notes reveal">
+          <div class="workflow-col">
+            <h3>Long takes and startup speed</h3>
+            <p>
+              The hardware encoder and RAW GPU pipeline warm up while you frame so record start avoids first-frame stalls and dark opening frames.
+              During long clips, a foreground service and wake lock let you turn the screen off or switch apps.
+              <strong>Battery saver</strong> drops the background RAW preview stream to reduce power draw, and thermal monitoring throttles the preview rate first instead of silently lowering your recording frame rate.
+              If a transient HAL error disconnects the camera, the session reopens automatically.
+            </p>
+          </div>
+          <div class="workflow-col">
+            <h3>In-app gallery with Apple Log LUT</h3>
+            <p>
+              Browse every ProCam recording (plus older VidUltra clips in <code>DCIM/VidUltra</code>) across all external MediaStore volumes without leaving the app.
+              Switch between grid and list views grouped by day, jump via a haptic month rail, sort by newest, oldest, or largest file, and inspect container/stream details.
+              Apple Log clips can be previewed through a bundled 33&times;33&times;33 Rec.709 <code>.cube</code> LUT while leaving the recorded file untouched.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Screenshots -->
+    <section class="band band-surface" id="screenshots">
+      <div class="container">
+        <div class="screenshots-head reveal">
+          <div>
+            <h2>The interface, as captured.</h2>
+            <p class="band-lede">
+              Ten unmodified captures from the Android app. Select any frame below or use the left and right arrow keys.
+            </p>
+          </div>
+          <p class="capture-note">
+            Note: these captures show the single-sheet beta layout before 0.3.0-beta grouped settings into Camera, Tools, and Audio tabs and replaced the legacy LIVE tile with Focus Peaking.
+          </p>
+        </div>
+
+        <figure class="viewer reveal" id="viewer" tabindex="0" aria-label="Screenshot viewer. Press left or right arrow keys to switch screenshots, or Enter to inspect full size.">
+          <div class="viewer-frame">
+            <img id="viewer-image" src="assets/screenshots/viewfinder.jpg" alt="ProCam viewfinder showing a mountain ridge in fog" width="1440" height="654">
+            <button class="viewer-btn viewer-prev" id="viewer-prev" type="button" aria-label="Previous screenshot">
+              <svg class="icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M165.66,202.34a8,8,0,0,1-11.32,11.32l-80-80a8,8,0,0,1,0-11.32l80-80a8,8,0,0,1,11.32,11.32L91.31,128Z"/></svg>
+            </button>
+            <button class="viewer-btn viewer-next" id="viewer-next" type="button" aria-label="Next screenshot">
+              <svg class="icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>
+            </button>
+            <button class="viewer-btn viewer-expand" id="viewer-expand" type="button" aria-label="Inspect screenshot full size">
+              <svg class="icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M216,48V96a8,8,0,0,1-16,0V67.31l-50.34,50.35a8,8,0,0,1-11.32-11.32L188.69,56H160a8,8,0,0,1,0-16h48A8,8,0,0,1,216,48ZM106.34,138.34,56,188.69V160a8,8,0,0,0-16,0v48a8,8,0,0,0,8,8H96a8,8,0,0,0,0-16H67.31l50.35-50.34a8,8,0,0,0-11.32-11.32Z"/></svg>
+            </button>
+          </div>
+          <figcaption class="viewer-caption">
+            <span class="viewer-desc">
+              <strong id="viewer-title">Viewfinder</strong>
+              <span id="viewer-text">Rec.709 auto look. Histogram and every readout sit below the picture so the frame stays clear.</span>
+            </span>
+            <span class="viewer-counter" id="viewer-counter" aria-live="polite">1 of 10</span>
+          </figcaption>
+        </figure>
+
+        <div class="thumbs reveal" id="thumbs" role="group" aria-label="Choose a screenshot">
+          <button type="button" aria-pressed="true" data-src="assets/screenshots/viewfinder.jpg" data-title="Viewfinder" data-text="Rec.709 auto look. Histogram and every readout sit below the picture so the frame stays clear." data-alt="ProCam viewfinder showing a mountain ridge in fog">
+            <img src="assets/screenshots/viewfinder.jpg" alt="" width="220" height="100" loading="lazy" decoding="async">
+            <span>Viewfinder</span>
+          </button>
+          <button type="button" aria-pressed="false" data-src="assets/screenshots/recording.jpg" data-title="Recording" data-text="4K 24 fps take in progress. Timer, live audio level, Kelvin, EV, minutes remaining, and battery stay visible." data-alt="Recording at 4K 24 fps with red timer and audio meter">
+            <img src="assets/screenshots/recording.jpg" alt="" width="220" height="100" loading="lazy" decoding="async">
+            <span>Recording</span>
+          </button>
+          <button type="button" aria-pressed="false" data-src="assets/screenshots/lenses.jpg" data-title="Lens picker" data-text="Every RAW-capable camera exposed by the phone, listed with 35 mm equivalent and physical focal length." data-alt="Lens picker listing Ultra Wide 16 mm, Wide 24 mm, and Front 24 mm">
+            <img src="assets/screenshots/lenses.jpg" alt="" width="220" height="100" loading="lazy" decoding="async">
+            <span>Lenses</span>
+          </button>
+          <button type="button" aria-pressed="false" data-src="assets/screenshots/focus.jpg" data-title="Tap to focus" data-text="Tap to focus and expose. Resets automatically when moving to a new scene; AE/AF lock is one tap away." data-alt="Tap to focus box and exposure indicator over a rocky cliff">
+            <img src="assets/screenshots/focus.jpg" alt="" width="220" height="100" loading="lazy" decoding="async">
+            <span>Focus</span>
+          </button>
+          <button type="button" aria-pressed="false" data-src="assets/screenshots/log.jpg" data-title="Log recording" data-text="Record flat log while monitoring as Rec.709. Only the live view is transformed; the file stays log." data-alt="Recording look set to Log with Show log as Rec.709 enabled">
+            <img src="assets/screenshots/log.jpg" alt="" width="220" height="100" loading="lazy" decoding="async">
+            <span>Log</span>
+          </button>
+          <button type="button" aria-pressed="false" data-src="assets/screenshots/log-profiles.jpg" data-title="Log profiles" data-text="Fourteen built-in transfer curves with their native gamuts, from ARRI LogC3 and LogC4 to HLG." data-alt="Log profile list with ARRI, Sony, Panasonic, and Fujifilm profiles">
+            <img src="assets/screenshots/log-profiles.jpg" alt="" width="220" height="100" loading="lazy" decoding="async">
+            <span>Profiles</span>
+          </button>
+          <button type="button" aria-pressed="false" data-src="assets/screenshots/motion.jpg" data-title="Motion settings" data-text="Gyro stabilization with rolling-shutter correction (1.2x crop), 180 degree shutter, and 50/60 Hz anti-flicker." data-alt="Motion settings with stabilization, 180 degree shutter, and anti-flicker">
+            <img src="assets/screenshots/motion.jpg" alt="" width="220" height="100" loading="lazy" decoding="async">
+            <span>Motion</span>
+          </button>
+          <button type="button" aria-pressed="false" data-src="assets/screenshots/format.jpg" data-title="Format" data-text="4K down to 720p, six aspect ratios, and 24/25/30 fps (plus 60 fps at 1080p-class where supported)." data-alt="Format settings with 4K, 16:9, and 24 fps selected">
+            <img src="assets/screenshots/format.jpg" alt="" width="220" height="100" loading="lazy" decoding="async">
+            <span>Format</span>
+          </button>
+          <button type="button" aria-pressed="false" data-src="assets/screenshots/settings.jpg" data-title="Image settings" data-text="Rec.709 or Log selection with toggleable dynamic tone mapping and temporal/chroma noise reduction." data-alt="Settings sheet with Rec.709 look and dynamic tone mapping enabled">
+            <img src="assets/screenshots/settings.jpg" alt="" width="220" height="100" loading="lazy" decoding="async">
+            <span>Settings</span>
+          </button>
+          <button type="button" aria-pressed="false" data-src="assets/screenshots/support.jpg" data-title="Diagnostics" data-text="Copy or share a redacted diagnostic log directly from Support. Never contains videos, photos, or location." data-alt="Support sheet with Copy Diagnostic Log and Share Diagnostic Log actions">
+            <img src="assets/screenshots/support.jpg" alt="" width="220" height="100" loading="lazy" decoding="async">
+            <span>Support</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Native lightbox dialog for full-resolution screenshot inspection -->
+    <dialog class="lightbox" id="lightbox" aria-label="Full-size screenshot viewer">
+      <div class="lightbox-bar">
+        <span class="lightbox-caption">
+          <strong id="lightbox-title">Viewfinder</strong>
+          <span class="mono-meta" id="lightbox-counter">1 of 10</span>
+        </span>
+        <button class="icon-button" id="lightbox-close" type="button" aria-label="Close full-size viewer">
+          <svg class="icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M205.66,194.34a8,8,0,0,1-11.32,11.32L128,139.31,61.66,205.66a8,8,0,0,1-11.32-11.32L116.69,128,50.34,61.66A8,8,0,0,1,61.66,50.34L128,116.69l66.34-66.35a8,8,0,0,1,11.32,11.32L139.31,128Z"/></svg>
+        </button>
+      </div>
+      <div class="lightbox-body">
+        <button class="viewer-btn lightbox-prev" id="lightbox-prev" type="button" aria-label="Previous screenshot">
+          <svg class="icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M165.66,202.34a8,8,0,0,1-11.32,11.32l-80-80a8,8,0,0,1,0-11.32l80-80a8,8,0,0,1,11.32,11.32L91.31,128Z"/></svg>
+        </button>
+        <img id="lightbox-image" src="assets/screenshots/viewfinder.jpg" alt="ProCam viewfinder" width="1440" height="654">
+        <button class="viewer-btn lightbox-next" id="lightbox-next" type="button" aria-label="Next screenshot">
+          <svg class="icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M181.66,133.66l-80,80a8,8,0,0,1-11.32-11.32L164.69,128,90.34,53.66a8,8,0,0,1,11.32-11.32l80,80A8,8,0,0,1,181.66,133.66Z"/></svg>
+        </button>
+      </div>
+      <p class="lightbox-text" id="lightbox-text"></p>
+    </dialog>
+
+    <!-- Specs & Bitrate / Storage Estimator -->
+    <section class="band" id="specs">
+      <div class="container">
+        <div class="band-intro reveal">
+          <h2>Technical specifications.</h2>
+          <p class="band-lede">
+            ProCam inspects your device on launch and only surfaces the resolutions, frame rates, lenses, and hardware codecs the phone can actually sustain.
+          </p>
+        </div>
+
+        <div class="spec-clusters reveal">
+          <div class="spec-cluster">
+            <h3>Video and encoding</h3>
+            <dl class="cluster-list">
+              <div>
+                <dt>Resolutions</dt>
+                <dd>4K (3840&times;2160), 2.7K (2704&times;1520), 1080p (1920&times;1080), 720p (1280&times;720). Lower sizes downsample from the full sensor.</dd>
+              </div>
+              <div>
+                <dt>Aspect ratios</dt>
+                <dd>16:9, 17:9 (DCI), 2:1, 2.39:1, 4:3, and 1:1.</dd>
+              </div>
+              <div>
+                <dt>Frame rates</dt>
+                <dd>24, 25, and 30&nbsp;fps at all supported sizes; 60&nbsp;fps at 1080p-class and below when sensor and hardware encoder verify support.</dd>
+              </div>
+              <div>
+                <dt>Codecs and rate</dt>
+                <dd>HEVC Main10 (10-bit) preferred, H.264 (8-bit) fallback or manual choice. Light (0.25&nbsp;bpp), Standard (0.50&nbsp;bpp), High (0.75&nbsp;bpp), CBR when supported.</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div class="spec-cluster">
+            <h3>Audio</h3>
+            <dl class="cluster-list">
+              <div>
+                <dt>Format</dt>
+                <dd>48&nbsp;kHz AAC-LC with soft peak limiter before encoding. Stereo at 256&nbsp;kbps or mono at 128&nbsp;kbps.</dd>
+              </div>
+              <div>
+                <dt>Synchronization</dt>
+                <dd>Audio starts first and shares <code>CLOCK_BOOTTIME</code> with video so stabilizer look-ahead does not introduce drift.</dd>
+              </div>
+              <div>
+                <dt>Input routing</dt>
+                <dd>Auto, Built-in, Wired, USB, or Bluetooth (SCO, voice-grade). Automatically falls back if an accessory disconnects.</dd>
+              </div>
+              <div>
+                <dt>Metering</dt>
+                <dd>Dual L/R live peak meter while recording. Wired headphone monitoring is not yet implemented.</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div class="spec-cluster">
+            <h3>Controls and UI</h3>
+            <dl class="cluster-list">
+              <div>
+                <dt>Manual exposure</dt>
+                <dd>Continuous HUD controls for ISO, shutter speed or angle, and EV; stepped presets in Settings (ISO 100-3200, shutter 1/24-1/500 capped to frame time).</dd>
+              </div>
+              <div>
+                <dt>Colour and focus</dt>
+                <dd>White balance 2000-10000&nbsp;K plus tint (-100 to +100), six AWB presets, continuous focus dioptres or Auto / &infin; / 2&nbsp;m / 1&nbsp;m / 0.5&nbsp;m presets.</dd>
+              </div>
+              <div>
+                <dt>Orientation</dt>
+                <dd>Portrait and landscape layouts with customizable left-hand quick tiles (lock, stab, NR, peaking, tone mapping).</dd>
+              </div>
+              <div>
+                <dt>Restart scope</dt>
+                <dd>Resolution, aspect, fps, bitrate, and codec restart only the camera session without leaving the app; look, NR, and exposure apply live.</dd>
+              </div>
+            </dl>
+          </div>
+
+          <div class="spec-cluster">
+            <h3>Pipeline and storage</h3>
+            <dl class="cluster-list">
+              <div>
+                <dt>Graphics API</dt>
+                <dd>OpenGL&nbsp;ES&nbsp;3.1 (<code>#version 310 es</code>) with <code>RGBA16F</code> temporal noise-reduction buffers.</dd>
+              </div>
+              <div>
+                <dt>Working space</dt>
+                <dd>Scene-linear ARRI Wide Gamut&nbsp;3 (18% grey = 0.18), DNG colour matrices with vendor CCM fallback.</dd>
+              </div>
+              <div>
+                <dt>Output path</dt>
+                <dd>Standard MP4 clips saved to <code>DCIM/ProCam</code> via MediaStore pending publish. Legacy <code>DCIM/VidUltra</code> clips stay visible in the gallery.</dd>
+              </div>
+              <div>
+                <dt>Playback LUT</dt>
+                <dd>Bundled 33&times;33&times;33 Apple Log to Rec.709 <code>.cube</code> LUT for non-destructive preview in the in-app player.</dd>
+              </div>
+            </dl>
+          </div>
+        </div>
+
+        <!-- Real bitrate & storage estimator using exact Settings.java / DeviceSetup.java math -->
+        <div class="estimator reveal" aria-label="Bitrate and storage estimator">
+          <div class="estimator-head">
+            <div>
+              <h3>Bitrate and storage estimator</h3>
+              <p>Calculated with the app&rsquo;s exact sizing and target bitrate formula (<code>bpp &times; width &times; height &times; fps</code>), clamped on-device to your phone&rsquo;s hardware encoder range.</p>
+            </div>
+          </div>
+
+          <div class="estimator-controls">
+            <div class="control-group">
+              <label for="calc-res">Resolution</label>
+              <select id="calc-res">
+                <option value="0" selected>4K</option>
+                <option value="1">2.7K</option>
+                <option value="2">1080p</option>
+                <option value="3">720p</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="calc-aspect">Aspect ratio</label>
+              <select id="calc-aspect">
+                <option value="0" selected>16:9</option>
+                <option value="1">17:9 (DCI)</option>
+                <option value="2">2:1</option>
+                <option value="3">2.39:1</option>
+                <option value="4">4:3</option>
+                <option value="5">1:1</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="calc-fps">Frame rate</label>
+              <select id="calc-fps">
+                <option value="24" selected>24 fps</option>
+                <option value="25">25 fps</option>
+                <option value="30">30 fps</option>
+                <option value="60">60 fps (1080p max)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="calc-bpp">Quality</label>
+              <select id="calc-bpp">
+                <option value="0.25">Light (0.25 bpp)</option>
+                <option value="0.5" selected>Standard (0.50 bpp)</option>
+                <option value="0.75">High (0.75 bpp)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="calc-audio">Audio</label>
+              <select id="calc-audio">
+                <option value="256" selected>Stereo (256 kbps)</option>
+                <option value="128">Mono (128 kbps)</option>
+              </select>
+            </div>
+          </div>
+
+          <p class="estimator-notice" id="calc-note" role="status" aria-live="polite" hidden></p>
+
+          <dl class="estimator-output">
+            <div>
+              <dt>Output frame</dt>
+              <dd id="out-dims">3840 &times; 2160 px</dd>
+            </div>
+            <div>
+              <dt>Target video rate</dt>
+              <dd id="out-mbps">99.5 Mbps</dd>
+            </div>
+            <div>
+              <dt>10 minutes</dt>
+              <dd id="out-10m">7.48 GB</dd>
+            </div>
+            <div>
+              <dt>1 hour</dt>
+              <dd id="out-60m">44.9 GB</dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <!-- Requirements & Install -->
+    <section class="band band-surface" id="requirements">
+      <div class="container">
+        <div class="req-layout">
+          <div class="req-copy reveal">
+            <h2>What your phone needs.</h2>
+            <p class="band-lede">
+              Developing multi-megapixel Bayer RAW frames every 33 to 41 milliseconds puts sustained work on the GPU and memory bus.
+            </p>
+
+            <dl class="req-list">
+              <div>
+                <dt>Snapdragon 8 Gen 2 or newer</dt>
+                <dd>Flagship-class Adreno graphics are required to hold 4K frame rates with stabilization and temporal noise reduction active. Older or mid-range chips drop below the target rate.</dd>
+              </div>
+              <div>
+                <dt>Snapdragon only</dt>
+                <dd>Phones with MediaTek or Exynos processors are not supported due to hardware RAW and GPU pipeline limitations. ProCam will not work on them.</dd>
+              </div>
+              <div>
+                <dt>Android 13+ (API 33) with Camera2 RAW</dt>
+                <dd>Per-lens RAW access depends on each phone manufacturer&rsquo;s Camera2 HAL. Some physical ultra-wide or telephoto sensors may not be exposed for RAW capture.</dd>
+              </div>
+            </dl>
+
+            <details class="limits-disclosure">
+              <summary>
+                <span>Known beta limitations in 0.3.0-beta</span>
+                <svg class="icon caret" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z"/></svg>
+              </summary>
+              <ul>
+                <li><strong>No crash-safe MP4 repair yet:</strong> the <code>moov</code> atom is written on clean stop. A sudden process kill or battery loss mid-take can leave an unplayable clip.</li>
+                <li><strong>No reserved disk buffer:</strong> ProCam warns before a take when under a minute of space remains, but does not pre-reserve extra space.</li>
+                <li><strong>Apple Log LUT only:</strong> no general <code>.cube</code> LUT import or LUT burn-in yet; other log profiles use the live &ldquo;Show log as Rec.709&rdquo; viewfinder transform.</li>
+                <li><strong>No ProRes, AV1, or RAW photo sequences:</strong> recordings are standard HEVC Main10 or H.264 MP4 files without external metadata sidecars.</li>
+                <li><strong>Bluetooth microphone quality:</strong> Bluetooth recording uses SCO and is voice-grade. Prefer wired or USB microphones for clean audio.</li>
+              </ul>
+            </details>
+          </div>
+
+          <aside class="install-panel reveal" aria-label="Installation instructions">
+            <h3>Install ProCam</h3>
+            <p class="install-meta">Current release: <code>0.3.0-beta</code> (&ldquo;Latitude&rdquo;, versionCode <code>600800</code>)</p>
+
+            <ol class="install-steps">
+              <li>
+                <span class="step-idx">1</span>
+                <div>
+                  <strong>Download the APK</strong>
+                  <p>Grab the latest package from <a href="https://github.com/oskar26/procam/releases">GitHub Releases</a> (or a workflow artifact from GitHub Actions).</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-idx">2</span>
+                <div>
+                  <strong>Allow sideloading</strong>
+                  <p>Open the APK on your phone and permit installation from your browser or file manager when Android prompts.</p>
+                </div>
+              </li>
+              <li>
+                <span class="step-idx">3</span>
+                <div>
+                  <strong>Launch and grant access</strong>
+                  <p>ProCam checks your sensors and hardware encoders on start and presents only supported formats. Upgrading requires the same signing key.</p>
+                </div>
+              </li>
+            </ol>
+
+            <a class="button button-primary install-cta" href="https://github.com/oskar26/procam/releases">
+              <svg class="icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z"/></svg>
+              <span>Open GitHub Releases</span>
+            </a>
+
+            <div class="build-box">
+              <div class="build-box-head">
+                <span>Build from source (JDK 17+, Android SDK 35)</span>
+                <button class="copy-btn" id="copy-gradle" type="button" data-copy="./gradlew assembleRelease" aria-label="Copy build command">
+                  <svg class="icon icon-copy" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M216,32H88a8,8,0,0,0-8,8V80H40a8,8,0,0,0-8,8V216a8,8,0,0,0,8,8H168a8,8,0,0,0,8-8V176h40a8,8,0,0,0,8-8V40A8,8,0,0,0,216,32ZM160,208H48V96H160Zm48-48H176V88a8,8,0,0,0-8-8H96V48H208Z"/></svg>
+                  <svg class="icon icon-check" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M229.66,77.66l-128,128a8,8,0,0,1-11.32,0l-56-56a8,8,0,0,1,11.32-11.32L96,188.69,218.34,66.34a8,8,0,0,1,11.32,11.32Z"/></svg>
+                  <span id="copy-gradle-label">Copy</span>
+                </button>
+              </div>
+              <pre><code>./gradlew assembleRelease</code></pre>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- Open Source & Diagnostics -->
+    <section class="band" id="support">
+      <div class="container">
+        <div class="support-grid reveal">
+          <div class="support-copy">
+            <h2>Open source, private diagnostics.</h2>
+            <p>
+              ProCam is licensed under <strong>GPL-3.0</strong> with no paywall, subscription, ads, account requirement, or background telemetry.
+              If you hit a bug or device quirk, open <strong>Settings &rarr; Tools &rarr; Support &rarr; Copy Diagnostic Log</strong> (or Share) and attach it to a GitHub issue.
+            </p>
+            <p class="support-detail">
+              The exported report (up to ~200&nbsp;KB of readable plain text) contains your phone model, Android version, chosen camera and encoder configuration, app settings, thermal and battery status, and ProCam&rsquo;s own logs and crash trace.
+              It never includes your videos, photos, location, accounts, or contacts. Emails, phone numbers, IP and MAC addresses, storage paths, media URIs, and serial identifiers are automatically redacted before leaving the app.
+            </p>
+          </div>
+          <div class="support-actions">
+            <a class="button button-primary" href="https://github.com/oskar26/procam/issues">Report an issue</a>
+            <a class="button button-ghost" href="https://github.com/oskar26/procam/blob/main/docs/FUTURE.md">Read the roadmap</a>
+            <a class="button button-ghost" href="https://github.com/oskar26/procam/blob/main/docs/RELEASES.md">Release notes</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <a class="brand" href="#top" aria-label="ProCam back to top">
+          <img src="assets/icon.svg" alt="" width="26" height="26">
+          <span class="brand-name">ProCam</span>
+        </a>
+        <p>RAW video camera for Android. Every frame developed from sensor data on the GPU into 10-bit HEVC.</p>
+      </div>
+
+      <nav class="footer-links" aria-label="Project links">
+        <a href="https://github.com/oskar26/procam">GitHub</a>
+        <a href="https://github.com/oskar26/procam/releases">Releases</a>
+        <a href="https://github.com/oskar26/procam/issues">Issues</a>
+        <a href="https://github.com/oskar26/procam/blob/main/README.md">README</a>
+        <a href="https://github.com/oskar26/procam/blob/main/docs/FUTURE.md">Roadmap</a>
+        <a href="https://github.com/oskar26/procam/blob/main/docs/RELEASES.md">Versioning</a>
+        <a href="https://github.com/oskar26/procam/blob/main/LICENSE">GPL-3.0</a>
+      </nav>
+
+      <div class="footer-bottom">
+        <span>&copy; Pixelgamer4k, licensed under GNU GPL-3.0.</span>
+        <span>All product names and log profile trademarks belong to their respective owners.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="script.js" defer></script>
+</body>
+</html>
