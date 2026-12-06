@@ -44,7 +44,11 @@ jobs:
           restore-keys: gradle-${{ runner.os }}-
 
       - name: 'Android-SDK einrichten'
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          # 'tools' gibt es nicht mehr im SDK-Repository; wenn nur
+          # platform-tools installiert wird, kann der Step nicht daran scheitern.
+          packages: 'platform-tools'
 
       - name: 'Signaturschlüssel vorbereiten (nur wenn hinterlegt)'
         id: signing
