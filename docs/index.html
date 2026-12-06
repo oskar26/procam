@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProCam — RAW video for Android, recorded as 10-bit HEVC</title>
+<meta name="description" content="ProCam reads RAW frames from an Android phone's sensor, develops every frame on the GPU and records it as 10-bit HEVC — with gyro stabilization, film-like grain and 14 log profiles. Free, open source, beta.">
+<meta name="theme-color" content="#0d0e11">
+<meta property="og:type" content="website">
+<meta property="og:title" content="ProCam — RAW video for Android">
+<meta property="og:description" content="RAW frames developed on the GPU, recorded as 10-bit HEVC. Gyro stabilization, film-like noise, 14 log profiles.">
+<meta property="og:image" content="https://oskar26.github.io/procam/assets/og.jpg">
+<meta property="og:url" content="https://oskar26.github.io/procam/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://oskar26.github.io/procam/assets/og.jpg">
+<link rel="canonical" href="https://oskar26.github.io/procam/">
+<link rel="sitemap" type="application/xml" href="sitemap.xml">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/icon-48.png" sizes="48x48" type="image/png">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="preload" href="assets/fonts/instrument-serif-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/instrument-serif-latin-400-italic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/instrument-sans-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="masthead">
+  <div class="masthead__in">
+    <a class="brand" href="./" aria-label="ProCam — home">
+      <span class="brand__plate" aria-hidden="true"><img src="assets/icon-96.png" alt="" width="26" height="26"></span>
+      <span class="brand__word">ProCam</span>
+    </a>
+    <nav class="masthead__nav" aria-label="Sections">
+      <a href="#pipeline">Pipeline</a>
+      <a href="#log">Log</a>
+      <a href="#gallery">Gallery</a>
+      <a href="#requirements">Requirements</a>
+      <a class="masthead__gh" href="https://github.com/oskar26/procam" rel="noopener">
+        <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+        <span>Source</span>
+      </a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+
+  <!-- ============ HERO ============ -->
+  <section class="hero">
+    <div class="wrap">
+      <div class="hero__copy">
+        <p class="eyebrow"><span class="eyebrow__dot" aria-hidden="true"></span>Beta · v0.3.0 “Latitude”</p>
+        <h1>
+          <span class="h1-a">Skip the phone’s video pipeline.</span>
+          <span class="h1-b">Develop the sensor yourself.</span>
+        </h1>
+        <p class="lede">ProCam reads RAW frames straight from your camera sensor, develops each one
+          on the GPU, and records the result as 10-bit HEVC. No over-sharpening, no
+          beauty smoothing, no HDR you cannot switch off — just a clean, gradeable file.</p>
+        <div class="cta">
+          <a class="btn btn--solid" href="https://github.com/oskar26/procam/releases">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M8 1.5a.75.75 0 0 1 .75.75v7.19l2.47-2.47a.75.75 0 1 1 1.06 1.06l-3.75 3.75a.75.75 0 0 1-1.06 0L3.72 8.03a.75.75 0 0 1 1.06-1.06l2.47 2.47V2.25A.75.75 0 0 1 8 1.5ZM2.75 12a.75.75 0 0 1 .75.75v.5c0 .14.11.25.25.25h8.5a.25.25 0 0 0 .25-.25v-.5a.75.75 0 0 1 1.5 0v.5A1.75 1.75 0 0 1 12.25 15h-8.5A1.75 1.75 0 0 1 2 13.25v-.5a.75.75 0 0 1 .75-.75Z"/></svg>
+            Download APK
+          </a>
+          <a class="btn btn--ghost" href="https://github.com/oskar26/procam">
+            <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.4 7.4 0 0 1 2-.27c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+            View on GitHub
+          </a>
+        </div>
+        <p class="hero__fine">Free and open source under GPL-3.0 · Android 13+ · Snapdragon 8&nbsp;Gen&nbsp;2 or newer</p>
+      </div>
+    </div>
+
+    <div class="hero__media">
+      <div class="wrap">
+      <figure class="monitor">
+        <div class="monitor__bar">
+          <span class="monitor__label">
+            <span class="rec-dot" aria-hidden="true"></span>
+            Viewfinder · 4K 24p · Rec.709
+          </span>
+          <span class="monitor__meta">24 mm prime · ISO 118 · 1/100 · 5600 K</span>
+        </div>
+        <div class="monitor__frame">
+          <picture>
+            <source media="(max-width: 720px)" srcset="assets/screens/viewfinder-sm.jpg">
+            <img src="assets/screens/viewfinder.jpg" width="1600" height="727" alt="ProCam viewfinder: a mountain ridge in drifting fog, with a histogram, readout bar and record button." fetchpriority="high">
+          </picture>
+        </div>
+      </figure>
+      <ul class="strip" aria-label="At a glance">
+        <li><b>14</b> log profiles</li>
+        <li><b>10-bit</b> HEVC Main10</li>
+        <li><b>RAW</b> to HEVC in one process</li>
+        <li><b>0</b> sharpening by design</li>
+      </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ WHY ============ -->
+  <section class="section section--why" id="why">
+    <div class="wrap">
+      <div class="sec-head">
+        <p class="kicker">Why</p>
+        <h2 class="display">Your phone adds a look you can’t remove.</h2>
+      </div>
+      <div class="why">
+        <div class="why__text">
+          <p class="big">Every clip from the built-in camera app goes through a chain of
+            sharpening, smoothing and HDR that the manufacturer decided for you. ProCam skips it.</p>
+          <p>It asks Camera2 for the sensor’s RAW frames, develops them the way a cinema
+            camera would — colour from the sensor’s own calibration, highlights that roll off
+            instead of clipping — and hands the finished frames to the hardware encoder.</p>
+          <p>The picture is soft, natural and calm. If you grade, record log and take the file
+            into DaVinci Resolve, Premiere or Final Cut. If you don’t, the Rec.709 look is a
+            finished picture you can share as it is.</p>
+        </div>
+        <div class="spec">
+          <div class="spec__head">
+            <span>Signal path</span>
+            <span class="spec__tag">ProCam</span>
+          </div>
+          <ol class="spec__flow">
+            <li><span class="spec__n">01</span><span class="spec__t">Sensor<span class="spec__s">RAW10 / 12 / 16 · Camera2</span></span></li>
+            <li><span class="spec__n">02</span><span class="spec__t">GPU develop<span class="spec__s">OpenGL ES 3.2 · half-float</span></span></li>
+            <li><span class="spec__n">03</span><span class="spec__t">Encode<span class="spec__s">HEVC Main10 · H.264 fallback</span></span></li>
+            <li><span class="spec__n">04</span><span class="spec__t">File<span class="spec__s">Standard MP4 · DCIM/ProCam</span></span></li>
+          </ol>
+          <p class="spec__foot">One process, no desktop step, no RAW sequence on disk.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ PIPELINE / IMAGE ============ -->
+  <section class="section" id="pipeline">
+    <div class="wrap">
+      <div class="sec-head">
+        <p class="kicker">Picture</p>
+        <h2>A finished 10-bit image, straight off the sensor.</h2>
+        <p class="sec-lede">Between the sensor and the file sits a develop stage that does one thing
+          well: turn RAW into a clean image. Nothing in it sharpens.</p>
+      </div>
+
+      <div class="features">
+        <article class="feature feature--wide"><div class="feature__head">
+          <p class="feature__tag">RAW develop</p>
+          <h3>RAW10, RAW12 and RAW16 on the GPU</h3></div>
+          <p>Frames arrive as the sensor wrote them. ProCam develops them in half-float on the
+            GPU with the sensor’s DNG colour matrices, and keeps a fallback for the lenses whose
+            calibration ships weak or is a placeholder.</p>
+        </article>
+        <article class="feature"><div class="feature__head">
+          <p class="feature__tag">Auto look</p>
+          <h3>Rec.709, inspired by the iPhone</h3></div>
+          <p>Smooth auto exposure and a tone map that protects highlights. Natural colour
+            without the over-sharpening the system camera adds.</p>
+        </article>
+        <article class="feature"><div class="feature__head">
+          <p class="feature__tag">Texture</p>
+          <h3>Film-like noise, motion-aware</h3></div>
+          <p>Temporal and colour denoise that doesn’t smear movement, with Light,
+            Balanced and Strong levels. Grain in Natural, Fine and Clean.</p>
+        </article>
+        <article class="feature"><div class="feature__head">
+          <p class="feature__tag">Highlight recovery</p>
+          <h3>Skies that don’t blow out</h3></div>
+          <p>Bright lamps and cloud edges roll off instead of clipping to hard white.
+            Dynamic tone mapping can be switched off for a flatter response.</p>
+        </article>
+        <article class="feature"><div class="feature__head">
+          <p class="feature__tag">Motion</p>
+          <h3>Gyro stabilization, applied in-app</h3></div>
+          <p>Look-ahead smoothing, rolling-shutter correction and OIS compensation.
+            The viewfinder stays raw and responsive; the recorded file is stabilized.</p>
+        </article>
+        <article class="feature"><div class="feature__head">
+          <p class="feature__tag">Shutter</p>
+          <h3>180° shutter and anti-flicker</h3></div>
+          <p>Cinematic motion blur when the phone is steady, with anti-flicker for
+            50 Hz and 60 Hz lights.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ GALLERY / SCREENS ============ -->
+  <section class="section section--shots" id="screens">
+    <div class="wrap">
+      <div class="sec-head">
+        <p class="kicker">Interface</p>
+        <h2>One thumb, nothing in the frame that shouldn’t be.</h2>
+        <p class="sec-lede">The viewfinder shows only the picture, a histogram, a focus box, a
+          grid and a level. Every readout lives in the bar beneath it.</p>
+      </div>
+
+      <div class="shots shots--lead">
+        <figure class="shot" id="sh-focus">
+          <div class="shot__screen"><img loading="lazy" decoding="async" src="assets/screens/focus.jpg" width="1600" height="727" alt="Tap to focus: a yellow focus box with an exposure sun icon over a forested cliff."></div>
+          <figcaption><span>Tap to focus and expose</span>Resets itself when you move to a new scene. AE/AF lock is one tap away.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot__screen"><img loading="lazy" decoding="async" src="assets/screens/lenses.jpg" width="1600" height="727" alt="Lens picker listing Ultra Wide 16 mm, Wide 24 mm and Front 24 mm, with the wide lens selected."></div>
+          <figcaption><span>Every RAW lens the phone exposes</span>Ultra-wide, wide, telephoto, front — with focal length and a zoom rail that snaps to the optical stops.</figcaption>
+        </figure>
+      </div>
+
+      <div class="shots shots--quad">
+        <figure class="shot">
+          <div class="shot__screen"><img loading="lazy" decoding="async" src="assets/screens/recording.jpg" width="1600" height="727" alt="Recording state: a red timer badge and an audio level meter over an alpine landscape."></div>
+          <figcaption><span>Recording</span>Timer, audio meters and thermal-aware preview throttling.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot__screen"><img loading="lazy" decoding="async" src="assets/screens/format.jpg" width="1600" height="727" alt="Format settings: resolution 4K, 2.7K, 1080p, 720p; aspect ratio 16:9 to 1:1; frame rate 24, 25 or 30."></div>
+          <figcaption><span>Format</span>4K to 720p, six aspect ratios, 24 / 25 / 30 fps, three bitrates.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot__screen"><img loading="lazy" decoding="async" src="assets/screens/motion.jpg" width="1600" height="727" alt="Motion settings: stabilization, 180° shutter and anti-flicker at 50 or 60 Hz."></div>
+          <figcaption><span>Motion</span>Stabilization, 180° shutter and anti-flicker, side by side.</figcaption>
+        </figure>
+        <figure class="shot">
+          <div class="shot__screen"><img loading="lazy" decoding="async" src="assets/screens/settings.jpg" width="1600" height="727" alt="Settings sheet with the Recording mode switch and the start of the image group."></div>
+          <figcaption><span>Settings</span>Recording mode, tone mapping, noise reduction and grain — grouped, not buried.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ LOG ============ -->
+  <section class="section section--log" id="log">
+    <div class="wrap">
+      <div class="log">
+        <div class="log__copy">
+          <p class="kicker">Colour</p>
+          <h2>Fourteen log profiles.<br><em>Their real gamuts.</em></h2>
+          <p class="log__lede">Pick the curve your grading software already knows. ProCam writes
+            the log signal and the gamut it belongs to, not a generic “flat” preset.</p>
+          <p class="log__note">“Show log as Rec.709” keeps the viewfinder normal while the recorded
+            file stays log.</p>
+        </div>
+        <div class="log__art">
+          <figure class="shot shot--sheet">
+            <div class="shot__screen"><img loading="lazy" decoding="async" src="assets/screens/log.jpg" width="1600" height="727" alt="Settings sheet with Recording set to Log, log preview on, and ARRI LogC3 selected."></div>
+          </figure>
+        </div>
+      </div>
+
+      <div class="profiles" role="list" aria-label="The fourteen log profiles">
+        <div role="listitem"><b>ARRI</b>LogC3<small>AWG 3</small></div>
+        <div role="listitem"><b>ARRI</b>LogC4<small>AWG 4</small></div>
+        <div role="listitem"><b>Sony</b>S-Log3<small>S-Gamut3.Cine</small></div>
+        <div role="listitem"><b>Panasonic</b>V-Log<small>V-Gamut</small></div>
+        <div role="listitem"><b>Fujifilm</b>F-Log<small>F-Gamut</small></div>
+        <div role="listitem"><b>Fujifilm</b>F-Log2<small>F-Gamut</small></div>
+        <div role="listitem"><b>Canon</b>Log 3<small>Cinema Gamut</small></div>
+        <div role="listitem"><b>Apple</b>Apple Log<small>Rec.2020</small></div>
+        <div role="listitem"><b>RED</b>Log3G10<small>REDWideGamut</small></div>
+        <div role="listitem"><b>DaVinci</b>Intermediate<small>DWG</small></div>
+        <div role="listitem"><b>ACES</b>ACEScct<small>AP1</small></div>
+        <div role="listitem"><b>Nikon</b>N-Log<small>Rec.2020</small></div>
+        <div role="listitem"><b>DJI</b>D-Log<small>D-Gamut</small></div>
+        <div role="listitem"><b>ITU-R</b>HLG<small>BT.2100 · Rec.2020</small></div>
+      </div>
+      <p class="profiles__foot">Plus a free gamut choice. Product and trademark names belong to their owners.</p>
+    </div>
+  </section>
+
+  <!-- ============ GALLERY APP ============ -->
+  <section class="section" id="gallery">
+    <div class="wrap">
+      <div class="gallery">
+        <div class="gallery__copy">
+          <p class="kicker">Review</p>
+          <h2>A gallery built for takes, not for photos.</h2>
+          <p>The in-app gallery lists every ProCam recording — including clips from older
+            VidUltra builds — so you don’t bounce to a second gallery app to check a take.</p>
+          <ul class="ticks">
+            <li>Day sections: Today, Yesterday, then dates</li>
+            <li>Grid or list, sorted by newest, oldest or largest file</li>
+            <li>Month rail for long libraries, with a haptic tick</li>
+            <li>Apple Log clips previewed through a Rec.709 LUT — never burned in</li>
+          </ul>
+        </div>
+        <div class="gallery__art">
+          <div class="galcard" aria-label="What the gallery info panel shows">
+            <div class="galcard__head"><span>Info panel</span><span class="galcard__tag">On device</span></div>
+            <dl class="galcard__rows">
+              <div><dt>Clip</dt><dd>Captured date · duration · file size</dd></div>
+              <div><dt>Format</dt><dd>Log profile · device · folder</dd></div>
+              <div><dt>Stream</dt><dd>Resolution · codec · frame rate</dd></div>
+              <div><dt>Colour</dt><dd>Bitrate · container · colour · rotation</dd></div>
+            </dl>
+            <p class="galcard__foot">Read from the file itself — nothing is written to a sidecar.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ DETAILS ============ -->
+  <section class="section section--details">
+    <div class="wrap">
+      <div class="sec-head sec-head--tight">
+        <p class="kicker">The rest</p>
+        <h2>What you get on set.</h2>
+      </div>
+      <div class="details">
+        <div class="details__col">
+          <h3>Camera</h3>
+          <ul>
+            <li>Every RAW-capable camera, with focal length in mm</li>
+            <li>Manual ISO 100–3200, shutter 1/24–1/500</li>
+            <li>White balance presets and focus distance presets</li>
+            <li>Focus peaking (Classic, Neon, Ember), zebra and clipping warning — preview only</li>
+            <li>4K / 2.7K / 1080p / 720p · 16:9 to 1:1 · 24 / 25 / 30 fps</li>
+          </ul>
+        </div>
+        <div class="details__col">
+          <h3>Sound</h3>
+          <ul>
+            <li>Built-in, wired, USB or Bluetooth input</li>
+            <li>Stereo or mono AAC-LC, 48 kHz</li>
+            <li>Dual L/R level meter while recording</li>
+            <li>Audio and video share one time base</li>
+            <li>Encoder prewarmed while you frame</li>
+          </ul>
+        </div>
+        <div class="details__col">
+          <h3>Power &amp; safety</h3>
+          <ul>
+            <li>Screen-off and background recording via foreground service</li>
+            <li>Battery saver: fewer preview frames, unchanged file format</li>
+            <li>Thermal throttling on the preview, never silent re-timing</li>
+            <li>Camera reconnects after a HAL error instead of dying</li>
+            <li>Frames drained and file finalized on a clean stop</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ SUPPORT ============ -->
+  <section class="section section--support" id="support">
+    <div class="wrap">
+      <div class="support">
+        <div class="support__copy">
+          <p class="kicker">Beta &amp; support</p>
+          <h2>Honest about what beta means.</h2>
+          <p>This is a 0.x release. It works, and it has rough edges. If something goes wrong,
+            the diagnostic log tells the story in one paste: phone model, Android version, the
+            camera and encoder setup the app chose, your settings, heat and battery state,
+            and the app’s own messages.</p>
+          <p>It never contains your videos, photos, location, accounts, file names or contacts.
+            Email addresses, phone numbers, network addresses and serials are removed before
+            the log leaves the app — and you can read the whole thing first.</p>
+          <div class="support__links">
+            <a class="btn btn--ghost" href="https://github.com/oskar26/procam/issues/new">Open an issue</a>
+            <a class="linkarrow" href="https://github.com/oskar26/procam/blob/main/README.md">Read the documentation<span aria-hidden="true"> →</span></a>
+          </div>
+        </div>
+        <figure class="support__shot">
+          <div class="shot__screen"><img loading="lazy" decoding="async" src="assets/screens/support.jpg" width="1600" height="727" alt="Support section of the settings sheet with Copy Diagnostic Log and Share Diagnostic Log."></div>
+          <figcaption>Settings → Support</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ REQUIREMENTS ============ -->
+  <section class="section section--req" id="requirements">
+    <div class="wrap">
+      <div class="req">
+        <div class="req__head">
+          <p class="kicker">Before you install</p>
+          <h2>Check your phone.</h2>
+          <p class="req__lede">ProCam develops RAW on the GPU, and that needs flagship-class
+            graphics. If your phone isn’t on this list, the app will still tell you — but the
+            numbers will not hold.</p>
+        </div>
+        <dl class="req__list">
+          <div><dt>SoC</dt><dd>Snapdragon 8 Gen 2 or equivalent, or newer. MediaTek and Exynos phones are not supported.</dd></div>
+          <div><dt>Android</dt><dd>13 or newer.</dd></div>
+          <div><dt>Camera</dt><dd>A camera that offers RAW capture to apps (Camera2 <code>RAW</code>). Lens and per-lens RAW support vary by phone.</dd></div>
+          <div><dt>Encoder</dt><dd>HEVC 10-bit is used when the phone has it, otherwise H.264 8-bit. The app only offers formats your phone can actually record.</dd></div>
+          <div><dt>Storage</dt><dd>Recordings go to <code>DCIM/ProCam</code>. Clips from older VidUltra builds stay in <code>DCIM/VidUltra</code>.</dd></div>
+        </dl>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ FINAL CTA ============ -->
+  <section class="final">
+    <div class="wrap">
+      <div class="final__in">
+        <div>
+          <p class="kicker">Try it</p>
+          <h2>Download the beta, shoot a take.</h2>
+          <p>Install from GitHub Releases. Allow installing from your browser when Android asks.
+            Recordings land in your gallery, not in a folder of RAW frames.</p>
+        </div>
+        <div class="final__act">
+          <a class="btn btn--solid btn--lg" href="https://github.com/oskar26/procam/releases">Download APK</a>
+          <p class="final__fine">v0.3.0-beta · GPL-3.0 · No account, no tracking</p>
+          <p class="final__note">Beta. Expect rough edges. Snapdragon 8 Gen 2 or newer.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <div class="foot__top">
+      <a class="brand brand--sm" href="./" aria-label="ProCam — home">
+        <span class="brand__plate" aria-hidden="true"><img src="assets/icon-96.png" alt="" width="24" height="24"></span>
+        <span class="brand__word">ProCam</span>
+      </a>
+      <p class="foot__tag">RAW, developed on the phone. 10-bit HEVC out.</p>
+    </div>
+    <div class="foot__links">
+      <a href="https://github.com/oskar26/procam">GitHub</a>
+      <a href="https://github.com/oskar26/procam/issues">Issues</a>
+      <a href="https://github.com/oskar26/procam/blob/main/docs/RELEASES.md">Release notes</a>
+      <a href="https://github.com/oskar26/procam/blob/main/docs/FUTURE.md">Roadmap</a>
+      <a href="https://github.com/oskar26/procam/blob/main/LICENSE">License</a>
+    </div>
+    <div class="foot__base">
+      <p>© <span id="year">2026</span> Pixelgamer4k · GPL-3.0</p>
+      <p>Set in Instrument Sans, Instrument Serif and Geist Mono (SIL OFL). Product names and trademarks belong to their respective owners.</p>
+    </div>
+  </div>
+</footer>
+
+<script src="assets/site.js" defer></script>
+</body>
+</html>
