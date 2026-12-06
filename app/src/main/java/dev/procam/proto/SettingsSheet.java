@@ -171,8 +171,10 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
         }
 
         int availW = Math.max(i(260), w - l - r);
-        int pw = Math.min(i(600), availW - i(24));
         int freeH = h - t - b - i(16);
+        int pw = Math.min(i(600), availW - i(24));
+        // A landscape phone gets a tall, portrait-like column instead of a wide, short sheet.
+        if (w > h) pw = Math.max(i(280), Math.min(pw, Math.round(freeH * 0.92f)));
         panel.maxH = Math.max(i(220), Math.min(freeH, Math.round(h * 0.88f)));
         LayoutParams lp = new LayoutParams(pw, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.START);
