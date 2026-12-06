@@ -40,8 +40,6 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
         void onSettings();
 
-        void onLiveView(boolean on);
-
         void onLock(boolean on);
 
         void onStabilization(boolean on);

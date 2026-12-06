@@ -482,11 +482,13 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
 
         @Override protected void onDraw(Canvas c) {
             int[] sz = st.size();
-            float availW = getWidth() - i(32), availH = getHeight() - i(16);
             float ar = (float) sz[0] / Math.max(1, sz[1]);
+            boolean narrow = ar < 1.3f;
+            float availW = getWidth() - i(32);
+            float availH = getHeight() - i(16) - (narrow ? i(24) : 0);
             float fw = availW, fh = fw / ar;
             if (fh > availH) { fh = availH; fw = fh * ar; }
-            float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            float cx = getWidth() / 2f, cy = getHeight() / 2f - (narrow ? i(8) : 0);
             r.set(cx - fw / 2, cy - fh / 2, cx + fw / 2, cy + fh / 2);
             p.setStyle(Paint.Style.FILL);
             p.setColor(0xFF161618);
@@ -495,12 +497,16 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
             p.setStrokeWidth(Math.max(1, i(1)));
             p.setColor(ACCENT);
             c.drawRoundRect(r, i(6), i(6), p);
+            String label = Settings.ASPECT_NAMES[st.aspect] + "  ·  " + sz[0] + " × " + sz[1];
             p.setStyle(Paint.Style.FILL);
             p.setColor(0xCCFFFFFF);
             p.setTextAlign(Paint.Align.CENTER);
-            p.setTextSize(i(11));
-            c.drawText(Settings.ASPECT_NAMES[st.aspect] + "  ·  " + sz[0] + " × " + sz[1],
-                    cx, cy + i(4), p);
+            p.setTextSize(i(narrow ? 10 : 11));
+            while (p.measureText(label) > fw - i(10) && p.getTextSize() > i(7)) {
+                p.setTextSize(p.getTextSize() - i(0.5f));
+            }
+            float ty = narrow ? Math.min(getHeight() - i(4), r.bottom + i(15)) : cy + i(4);
+            c.drawText(label, cx, ty, p);
         }
     }
 
@@ -546,10 +552,92 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
     }
 
     private void section(String name) {
+        LinearLayout row = new LinearLayout(getContext());
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(i(16), i(13), i(8), i(5));
+        row.addView(new Glyph(getContext(), name),
+                new LinearLayout.LayoutParams(i(19), i(19)));
         TextView t = text(name.toUpperCase(Locale.US), 11.5f, SECONDARY, medium);
         t.setLetterSpacing(0.08f);
-        t.setPadding(i(16), i(15), i(8), i(6));
-        body.addView(t);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.leftMargin = i(7);
+        row.addView(t, tlp);
+        body.addView(row);
+    }
+
+    /** Small line glyph for a settings section; keeps the long sheet scannable. */
+    private final class Glyph extends View {
+        private final String name;
+        private final Paint gp = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Glyph(Context c, String name) { super(c); this.name = name; }
+
+        @Override protected void onDraw(Canvas c) {
+            float s = Math.min(getWidth(), getHeight());
+            float x = getWidth() / 2f, y = getHeight() / 2f;
+            gp.setStyle(Paint.Style.STROKE);
+            gp.setStrokeWidth(Math.max(1, i(1.35f)));
+            gp.setStrokeCap(Paint.Cap.ROUND);
+            gp.setColor(SECONDARY);
+            if (name.equalsIgnoreCase("FORMAT") || name.equalsIgnoreCase("FRAMING")) {
+                float w = s * 0.82f, h = s * 0.62f;
+                c.drawRoundRect(new RectF(x - w / 2, y - h / 2, x + w / 2, y + h / 2),
+                        i(2), i(2), gp);
+                if (name.equalsIgnoreCase("FRAMING")) {
+                    c.drawLine(x - w / 6, y - h / 2, x - w / 6, y + h / 2, gp);
+                    c.drawLine(x + w / 6, y - h / 2, x + w / 6, y + h / 2, gp);
+                }
+            } else if (name.equalsIgnoreCase("COLOR")) {
+                c.drawCircle(x, y, s * 0.34f, gp);
+                c.drawLine(x, y - s * 0.34f, x, y + s * 0.34f, gp);
+            } else if (name.equalsIgnoreCase("EXPOSURE")) {
+                Icons.stroke(gp, s * 0.72f, SECONDARY);
+                Icons.sun(c, gp, x, y, s * 0.7f);
+            } else if (name.equalsIgnoreCase("IMAGE")) {
+                for (int k = -1; k <= 1; k++) {
+                    float yy = y + k * s * 0.28f;
+                    c.drawLine(x - s * 0.38f, yy, x + s * 0.38f, yy, gp);
+                    c.drawCircle(x + k * s * 0.16f, yy, i(2.1f), gp);
+                }
+            } else if (name.equalsIgnoreCase("STABILIZATION")) {
+                Icons.gyroscope(c, gp, x, y, s * 0.72f, true);
+            } else if (name.equalsIgnoreCase("GUIDES") || name.equalsIgnoreCase("MONITORING")) {
+                c.drawRoundRect(new RectF(x - s * 0.38f, y - s * 0.38f,
+                        x + s * 0.38f, y + s * 0.38f), i(2), i(2), gp);
+                if (name.equalsIgnoreCase("GUIDES")) {
+                    c.drawLine(x, y - s * 0.38f, x, y + s * 0.38f, gp);
+                    c.drawLine(x - s * 0.38f, y, x + s * 0.38f, y, gp);
+                } else {
+                    c.drawLine(x - s * 0.26f, y + s * 0.18f, x - s * 0.12f, y - s * 0.12f, gp);
+                    c.drawLine(x - s * 0.12f, y - s * 0.12f, x + s * 0.02f, y + s * 0.05f, gp);
+                    c.drawLine(x + s * 0.02f, y + s * 0.05f, x + s * 0.18f, y - s * 0.22f, gp);
+                }
+            } else if (name.equalsIgnoreCase("SIDE BUTTONS")) {
+                for (int j = 0; j < 2; j++) for (int k = 0; k < 2; k++) {
+                    float cx = x + (k - 0.5f) * s * 0.45f;
+                    float cy = y + (j - 0.5f) * s * 0.45f;
+                    c.drawRoundRect(new RectF(cx - s * 0.13f, cy - s * 0.13f,
+                            cx + s * 0.13f, cy + s * 0.13f), i(2), i(2), gp);
+                }
+            } else if (name.equalsIgnoreCase("POWER")) {
+                Icons.battery(c, gp, x, y, s * 0.76f, 0.7f, false);
+            } else if (name.equalsIgnoreCase("THIS PHONE")) {
+                c.drawRoundRect(new RectF(x - s * 0.25f, y - s * 0.4f,
+                        x + s * 0.25f, y + s * 0.4f), i(3), i(3), gp);
+                c.drawLine(x - i(2), y + s * 0.3f, x + i(2), y + s * 0.3f, gp);
+            } else if (name.equalsIgnoreCase("INPUT")) {
+                c.drawRoundRect(new RectF(x - s * 0.16f, y - s * 0.38f,
+                        x + s * 0.16f, y + s * 0.12f), s * 0.16f, s * 0.16f, gp);
+                c.drawArc(new RectF(x - s * 0.3f, y - s * 0.08f,
+                        x + s * 0.3f, y + s * 0.35f), 0, 180, false, gp);
+                c.drawLine(x, y + s * 0.35f, x, y + s * 0.44f, gp);
+            } else {
+                c.drawCircle(x, y, s * 0.38f, gp);
+                c.drawLine(x, y - s * 0.18f, x, y - s * 0.05f, gp);
+                c.drawCircle(x, y + s * 0.16f, i(0.9f), gp);
+            }
+        }
     }
 
     private void footnote(String s) {

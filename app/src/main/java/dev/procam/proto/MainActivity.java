@@ -645,14 +645,6 @@ public class MainActivity extends Activity {
         }
 
         @Override
-        public void onLiveView(boolean on) {
-            settings.live = on;
-            settings.save();
-            engine.setRawPreview(on);
-            ui.showHud(on ? "Live View On" : "Live View Off");
-        }
-
-        @Override
         public void onLock(boolean on) {
             engine.setAeAfLock(on);
             if (!on) ui.showHud("AE/AF Unlocked");
