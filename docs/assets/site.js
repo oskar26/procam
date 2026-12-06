@@ -3,13 +3,19 @@
   'use strict';
   document.documentElement.classList.add('js');
 
-  /* Header adapts over the light closing section */
+  /* Header adapts over the light closing section (deterministic, no IO quirks) */
   var head = document.querySelector('.masthead');
   var light = document.querySelector('.final');
-  if (head && light && 'IntersectionObserver' in window) {
-    new IntersectionObserver(function (entries) {
-      head.classList.toggle('is-light', entries[0].isIntersecting);
-    }, { rootMargin: '-64px 0px 0px 0px', threshold: 0 }).observe(light);
+  var headH = 64;
+  function syncHeader() {
+    if (!head || !light) return;
+    var r = light.getBoundingClientRect();
+    head.classList.toggle('is-light', r.top <= headH && r.bottom >= headH);
+  }
+  if (head && light) {
+    syncHeader();
+    window.addEventListener('scroll', syncHeader, { passive: true });
+    window.addEventListener('resize', syncHeader, { passive: true });
   }
 
   /* Year in footer */
