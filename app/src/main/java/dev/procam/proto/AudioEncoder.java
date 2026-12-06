@@ -13,11 +13,10 @@ import android.util.Log;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
-/** 48 kHz stereo AAC-LC at 256 kbps, matching Motion Cam Pro's audio track. */
+/** 48 kHz AAC-LC, stereo 256 kbps or mono 128 kbps, matching Motion Cam Pro's audio track. */
 final class AudioEncoder implements Runnable {
     private static final String TAG = "PROCAM";
     private static final int RATE = 48000;
-    private static final int CHANNELS = 2;
     /** Pre-encoder trim in dB. -24 .. +12, applied before the safety limiter. */
     private static volatile float gainDb = 0f;
 
@@ -32,6 +31,8 @@ final class AudioEncoder implements Runnable {
     private final Muxer muxer;
     private final Context context;
     private final String audioSource;
+    private final boolean mono;
+    private final int channels;
     // Recording time base (CLOCK_BOOTTIME ns) shared with the video track, so the stabilizer's
     // frame delay cannot shift audio against picture.
     private final long baseNs;
@@ -39,12 +40,16 @@ final class AudioEncoder implements Runnable {
     private final Thread thread = new Thread(this, "audio");
     /** Peak level of the latest buffer, dBFS (-90 = silence / not running). */
     volatile float levelDb = -90;
+    volatile float levelDbL = -90;
+    volatile float levelDbR = -90;
 
-    AudioEncoder(Muxer muxer, long baseNs, Context context, String audioSource) {
+    AudioEncoder(Muxer muxer, long baseNs, Context context, String audioSource, boolean mono) {
         this.muxer = muxer;
         this.baseNs = baseNs;
         this.context = context;
         this.audioSource = AudioRouting.normalize(audioSource);
+        this.mono = mono;
+        this.channels = mono ? 1 : 2;
     }
 
     void start() {
@@ -61,19 +66,20 @@ final class AudioEncoder implements Runnable {
 
     @SuppressLint("MissingPermission")
     private AudioRecord openRecord() {
-        int minBuf = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_STEREO,
+        int mask = mono ? AudioFormat.CHANNEL_IN_MONO : AudioFormat.CHANNEL_IN_STEREO;
+        int minBuf = AudioRecord.getMinBufferSize(RATE, mask,
                 AudioFormat.ENCODING_PCM_16BIT);
         int buf = Math.max(minBuf, 4096) * 4;
         int source = AudioRouting.recordSource(audioSource);
         try {
-            return new AudioRecord(source, RATE, AudioFormat.CHANNEL_IN_STEREO,
+            return new AudioRecord(source, RATE, mask,
                     AudioFormat.ENCODING_PCM_16BIT, buf);
         } catch (Exception e) {
             // A voice-communication source is not available on every HAL; keep recording with
             // the same CAMCORDER source the app used before audio routing existed.
             Log.w(TAG, "audio source " + source + " unavailable: " + e);
             return new AudioRecord(MediaRecorder.AudioSource.CAMCORDER, RATE,
-                    AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT, buf);
+                    mask, AudioFormat.ENCODING_PCM_16BIT, buf);
         }
     }
 
@@ -105,9 +111,9 @@ final class AudioEncoder implements Runnable {
             rec = openRecord();
             // Applies the preferred input and keeps it current while accessories come and go.
             routing = AudioRouting.watch(context, rec, audioSource);
-            MediaFormat f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, CHANNELS);
+            MediaFormat f = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, channels);
             f.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
-            f.setInteger(MediaFormat.KEY_BIT_RATE, 256000);
+            f.setInteger(MediaFormat.KEY_BIT_RATE, mono ? 128000 : 256000);
             f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192);
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
             codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
@@ -137,17 +143,27 @@ final class AudioEncoder implements Runnable {
                                 if (readFailures++ < 3) Log.w(TAG, "audio read: " + e);
                                 n = 0;
                             }
+                            int frameBytes = 2 * channels;
+                            n -= n % frameBytes;
                             if (n > 0) {
                                 applyGainAndLimiter(b, n);
-                                // peak level for the viewfinder meter (dBFS, both channels)
-                                int peak = 1;
-                                for (int k = 0; k + 1 < n; k += 2) {
-                                    int v = Math.abs((short) ((b.get(k) & 255) | (b.get(k + 1) << 8)));
-                                    if (v > peak) peak = v;
+                                // per-channel peak levels for the viewfinder's dual meter
+                                b.order(ByteOrder.LITTLE_ENDIAN);
+                                int peakL = 1, peakR = 1;
+                                for (int k = 0; k + frameBytes - 1 < n; k += frameBytes) {
+                                    int vl = Math.abs(b.getShort(k));
+                                    if (vl > peakL) peakL = vl;
+                                    if (channels == 2) {
+                                        int vr = Math.abs(b.getShort(k + 2));
+                                        if (vr > peakR) peakR = vr;
+                                    }
                                 }
-                                levelDb = (float) (20 * Math.log10(peak / 32768.0));
+                                if (channels == 1) peakR = peakL;
+                                levelDbL = (float) (20 * Math.log10(peakL / 32768.0));
+                                levelDbR = (float) (20 * Math.log10(peakR / 32768.0));
+                                levelDb = Math.max(levelDbL, levelDbR);
                                 codec.queueInputBuffer(in, 0, n, pts, 0);
-                                frames += n / (2 * CHANNELS);
+                                frames += n / frameBytes;
                             } else {
                                 codec.queueInputBuffer(in, 0, 0, pts, 0);
                             }

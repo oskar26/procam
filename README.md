@@ -37,6 +37,8 @@ or a flat log image ready for grading.
 **Camera**
 - Every RAW-capable camera the phone exposes to apps — ultra-wide, wide, telephoto, front — with its focal length in mm. On multi-camera phones, lens presets switch between the optical stops; the zoom slider snaps to them and continues into digital zoom.
 - **Manual controls**: shutter speed, ISO, white balance preset and focus distance preset, next to the iPhone-style auto exposure and 180° shutter.
+- **Monitoring overlays**: focus peaking with Classic, Neon and Ember styles and three sensitivity levels, zebra for overexposure, and a solid red clipping warning. All overlays are preview-only and never reach the recording.
+- **Audio**: built-in / wired / USB / Bluetooth input, input gain, stereo or mono AAC, and a dual L/R meter while recording.
 - iPhone-style tap to focus and expose, which resets when you move to a new scene; AE/AF lock.
 - 4K / 2.7K / 1080p / 720p, 16:9 / 17:9 / 2:1 / 2.39:1 / 4:3 / 1:1, 24 / 25 / 30 fps, three bitrates. Lower resolutions are downsampled from the full sensor, so older phones can still shoot clean video.
 
@@ -57,6 +59,7 @@ or a flat log image ready for grading.
 
 **Interface**
 - Clean viewfinder — only the picture, histogram, focus box, grid and level. Every readout lives in a bar below the picture: resolution, frame rate, shutter, ISO, timer and audio meter, white balance, exposure, minutes of storage left, battery.
+- The focal chip shows the active lens in millimetres; tap it to reveal the zoom rail and the optical lens picker. The rail stays out of the way until you need it.
 - Format changes restart only the camera, without leaving the app.
 
 <table>

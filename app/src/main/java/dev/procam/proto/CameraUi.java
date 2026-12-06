@@ -119,13 +119,13 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         }
     }
 
-    private static final int YELLOW = 0xFFFF9F0A, RED = 0xFFFF3B30, WHITE = 0xFFFFFFFF,
+    private static final int YELLOW = 0xFFF6C200, RED = 0xFFFF3B30, WHITE = 0xFFFFFFFF,
             GREY = 0xFF98989F, TILE = 0xFF1C1C1E, TILE_ON = 0xFF2C2C2E, BAR = 0xFF000000;
     // Functional mini-menu gradients: ISO dark -> light, WB cold -> neutral -> warm,
     // EV negative -> neutral -> positive, shutter / focus neutral.
     private static final int[] GRAD_ISO = {0xFF151517, 0xFF5A5A5F, 0xFFF2F2F7};
     private static final int[] GRAD_WB = {0xFF2F6BFF, 0xFFBFD3FF, 0xFFF4F4F2, 0xFFFFD5A1, 0xFFFF8A2A};
-    private static final int[] GRAD_EV = {0xFF4A6CFF, 0xFF2C2C2E, 0xFFFF9F0A};
+    private static final int[] GRAD_EV = {0xFF4A6CFF, 0xFF2C2C2E, 0xFFF6C200};
     private static final int[] GRAD_SHUTTER = {0xFF3A3A3C, 0xFF8E8E93, 0xFFE5E5EA};
     private static final int[] GRAD_FOCUS = {0xFF4A4A4C, 0xFFB0B0B5, 0xFFF2F2F7};
 
@@ -156,7 +156,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private final RectF lookBounds = new RectF();
 
     // state
-    private boolean recording, live, locked, stab = true, nr = true, tone = true, grid, histOn = true, audioOn = true;
+    private boolean recording, locked, stab = true, nr = true, tone = true, grid, histOn = true, audioOn = true;
     private String look = "Rec.709", res = "4K";
     private int fps = 24, outW = 3840, outH = 2160;
     private long recStart;
@@ -177,11 +177,14 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private final Spring thumbPop = new Spring(0.4, 0.65, 1);
     private final Spring sunOffset = new Spring(0.18, 1, 0);
     private final Spring audioLevel = new Spring(0.12, 1, 0);
+    private final Spring audioL = new Spring(0.12, 1, 0);
+    private final Spring audioR = new Spring(0.12, 1, 0);
     private final Spring hudAlpha = new Spring(0.3, 1, 0);
     private final Spring lensMenuA = new Spring(0.3, 0.82, 0);
     private java.util.List<DeviceSetup.Lens> lenses = new java.util.ArrayList<>();
     private String lensId;
     private boolean lensMenu;
+    private boolean zoomOpen;   // rail is collapsed until the focal chip is tapped
     // zoom slider
     private float[] zoomPresets = {1f};
     private String[] zoomLabels = {"1×"};
@@ -203,8 +206,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     // Quick rail: the manual readouts in the bottom bar are direct controls. Values are
     // dragged horizontally; AE / AF / stab are one-tap toggles.
-    private static final int Q_AE = 0, Q_AF = 1, Q_STAB = 2, Q_ISO = 3, Q_SHUTTER = 4,
-            Q_WB = 5, Q_EV = 6, Q_FOCUS = 7, QUICK_COUNT = 8;
+    private static final int Q_ISO = 0, Q_SHUTTER = 1, Q_WB = 2, Q_EV = 3, Q_FOCUS = 4,
+            QUICK_COUNT = 5;
     private static final int QUICK_BASE = 500;
     private final RectF[] quickSlots = new RectF[QUICK_COUNT + 1];   // + audio meter
     private final RectF zoomBar = new RectF();
@@ -222,6 +225,9 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private boolean manualSensorCap, manualFocusCap, manualWbCap;
     private boolean peakingOn, zebraOn, clippingOn;
     private int zebraIre = 95, clippingIre = 100;
+    private int peakingStyle;
+    private int peakingSensitivity = 1;
+    private int sideMask = 31;   // SIDE_LOCK | SIDE_STAB | SIDE_NR | SIDE_PEAK | SIDE_TONE
     private Engine.PreviewAnalysis previewAnalysis;
     private android.graphics.Bitmap monitorBitmap;
     private int[] monitorPixels;
@@ -300,7 +306,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         }
     };
 
-    private static final int T_LIVE = 0, T_LOCK = 1, T_STAB = 2, T_NR = 3, T_PEAK = 4,
+    private static final int T_LOCK = 0, T_STAB = 1, T_NR = 2, T_PEAK = 3, T_TONE = 4,
+            TILE_COUNT = 5,
             B_SHUTTER = 5, B_GALLERY = 6, B_SETTINGS = 7, B_LOOK = 8, B_RES = 9, B_FPS = 10, B_LENS = 11,
             B_MINIMAL = 12,
             ZOOM_CHIP = 300, ZOOM_SLIDER = 400, MENU_ROW = 200, PICTURE = 100;
@@ -373,11 +380,20 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         showControls();
     }
 
-    void setLive(boolean on) { live = on; syncGlow(false); }
     void setStab(boolean on) { stab = on; syncGlow(false); }
     void setNr(boolean on) { nr = on; syncGlow(false); }
     void setTone(boolean on) { tone = on; }
     void setPeaking(boolean on) { peakingOn = on; syncGlow(false); }
+    void setPeakingLook(int style, int sensitivity) {
+        peakingStyle = Math.max(0, Math.min(2, style));
+        peakingSensitivity = Math.max(0, Math.min(2, sensitivity));
+        rebuildMonitorBitmap();
+        invalidate();
+    }
+    void setSideButtons(int mask) {
+        sideMask = mask == 0 ? 31 : mask & 31;
+        invalidate();
+    }
     void setGrid(boolean on) { grid = on; invalidate(); }
     void setHistogram(boolean on) { histOn = on; invalidate(); }
     void setAudioMeter(boolean on) { audioOn = on; invalidate(); }
@@ -538,6 +554,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             if (r.cctK > 0 && !manualWbOn && !dragWb) manualKelvin = r.cctK;
             if (!dragEv && !dragBias) bias = r.evBias;
             audioLevel.to(Math.max(0, Math.min(1, (r.audioDb + 60) / 60)));
+            audioL.to(Math.max(0, Math.min(1, (r.audioDbL + 60) / 60)));
+            audioR.to(Math.max(0, Math.min(1, (r.audioDbR + 60) / 60)));
         }
         updateQuickCache();
         kick();
@@ -565,6 +583,13 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     void setSwitching(String label) {
         if (label != null) switchLabel = label;
         cover.to(label != null ? 1 : 0);
+        if (label != null) {
+            // Never let a stuck camera provider keep the viewfinder cover (and all camera
+            // controls) up forever. The cover is UI only, not a pipeline lock.
+            postDelayed(() -> {
+                if (cover.target > 0.5) setSwitching(null);
+            }, 5000);
+        }
         if (label == null) {
             if (minimalMode) {
                 removeCallbacks(autoHide);
@@ -692,6 +717,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         }
         int clipLuma = ireToLuma(clippingIre);
         int zebraLuma = ireToLuma(zebraIre);
+        int peakThreshold = peakingSensitivity == 0 ? 110
+                : peakingSensitivity == 2 ? 45 : 70;
         int n = monitorW * monitorH;
         for (int k = 0; k < n; k++) {
             int out = 0;
@@ -700,10 +727,27 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             if (clippingOn && lum >= clipLuma) {
                 out = 0xB0FF3B30;   // solid red clipping warning
             } else if (zebraOn && lum >= zebraLuma) {
-                out = ((i + j) & 3) < 2 ? 0xB0FFD60A : 0;   // 45-degree-looking yellow zebra
+                out = ((i + j) & 3) < 2 ? 0xB0F6C200 : 0;   // 45-degree-looking yellow zebra
             } else if (peakingOn) {
                 int g = a.peaking[k] & 255;
-                if (g >= 22) out = 0xC0FFD60A;
+                if (g >= peakThreshold) {
+                    // Keep only local maxima: the old field painted whole 2-px blocks, which
+                    // looked like a mosaic on a 4K preview. This leaves a single-pixel edge.
+                    int l = (i > 0 ? a.peaking[k - 1] : 0) & 255;
+                    int r = (i + 1 < monitorW ? a.peaking[k + 1] : 0) & 255;
+                    int u = (j > 0 ? a.peaking[k - monitorW] : 0) & 255;
+                    int d = (j + 1 < monitorH ? a.peaking[k + monitorW] : 0) & 255;
+                    boolean ridge = (g >= l && g > r) || (g >= u && g > d);
+                    if (ridge) {
+                        if (peakingStyle == 1) {
+                            out = g > peakThreshold * 2 ? 0xE000E5FF : 0xD000C8E8;
+                        } else if (peakingStyle == 2) {
+                            out = g > peakThreshold * 2 ? 0xF0FFD0A0 : 0xE0FF8A1E;
+                        } else {
+                            out = 0xDCF6C200;
+                        }
+                    }
+                }
             }
             monitorPixels[k] = out;
         }
@@ -731,7 +775,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     }
 
     private void syncGlow(boolean snap) {
-        boolean[] on = {live, locked, stab, nr, peakingOn};
+        boolean[] on = {locked, stab, nr, peakingOn, tone};
         for (int i = 0; i < glow.length; i++) {
             if (snap) glow[i].snap(on[i] ? 1 : 0); else glow[i].to(on[i] ? 1 : 0);
         }
@@ -773,20 +817,16 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     /** Portrait: one compact row of controls above the readout bar. */
     private float portraitMainY() { return getHeight() - insetB - 84 * dp; }
-    private float portraitToggleY() { return getHeight() - insetB - 160 * dp; }
-    private float portraitToggleSpacing() {
-        float room = getWidth() - insetL - insetR - 42 * dp;
-        return Math.max(38 * dp, Math.min(52 * dp, room / 4f));
-    }
+    private float portraitToggleY() { return getHeight() - insetB - 174 * dp; }
 
     private float shutterX() { return portrait() ? getWidth() / 2f : rightX(); }
     private float shutterY() { return portrait() ? portraitMainY() : midY(); }
     /** A larger, thumb-friendly record button in both orientations. */
     private float shutterRing() { return 40 * dp; }
     private float galleryX() { return portrait() ? insetL + 30 * dp : rightX(); }
-    private float settingsX() { return portrait() ? getWidth() - insetR - 30 * dp : rightX(); }
+    private float settingsX() { return portrait() ? getWidth() - insetR - 56 * dp : rightX(); }
     private float lookX() { return portrait() ? insetL + 88 * dp : rightX(); }
-    private float lensButtonX() { return portrait() ? getWidth() - insetR - 86 * dp : rightX(); }
+    private float lensButtonX() { return portrait() ? getWidth() - insetR - 110 * dp : rightX(); }
     private float tileHalf() { return (portrait() ? 21 : 27) * dp; }
     private float tileIcon() { return (portrait() ? 19 : 23) * dp; }
 
@@ -806,17 +846,36 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         return new RectF(right - w, top + rowH * k, right, top + rowH * (k + 1));
     }
 
-    /** Toggle tiles: a column on the left in landscape, one horizontal row in portrait. */
+    private boolean tileShown(int type) {
+        return (sideMask & (1 << type)) != 0;
+    }
+
+    private int tileRank(int type) {
+        int rank = 0;
+        for (int i = 0; i < type; i++) if (tileShown(i)) rank++;
+        return rank;
+    }
+
+    private int tileCount() {
+        int n = 0;
+        for (int i = 0; i < TILE_COUNT; i++) if (tileShown(i)) n++;
+        return Math.max(1, n);
+    }
+
+    /** Toggle tiles: a centred column on the left in landscape, one row in portrait. */
     private float tileY(int i) {
+        int rank = tileRank(i), count = tileCount();
         if (portrait()) return portraitToggleY();
         float top = insetT + 34 * dp, bottom = getHeight() - insetB - 34 * dp;
-        float gap = Math.min(66 * dp, (bottom - top) / 4f);
-        return midY() + (i - 2) * gap;
+        float gap = Math.min(66 * dp, (bottom - top) / Math.max(1, count));
+        return midY() + (rank - (count - 1) / 2f) * gap;
     }
 
     private float tileX(int i) {
         if (!portrait()) return leftX();
-        return getWidth() / 2f + (i - 2) * portraitToggleSpacing();
+        int rank = tileRank(i), count = tileCount();
+        float gap = Math.min(56 * dp, (getWidth() - insetL - insetR - 24 * dp) / Math.max(1, count));
+        return getWidth() / 2f + (rank - (count - 1) / 2f) * gap;
     }
 
     /** Status bar along the bottom, below the picture. */
@@ -932,13 +991,14 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         p.setShader(null);
         p.setStyle(Paint.Style.FILL);
         p.setAlpha(255);
-        p.setFilterBitmap(false);
+        p.setFilterBitmap(true);
         c.drawBitmap(monitorBitmap, null, pic, p);
     }
 
     /** Everything that auto-hides: readouts, toggles, side / bottom controls, overlays. */
     private void drawChrome(Canvas c, RectF pic) {
         if (histOn && readout != null) drawHistogram(c, pic);
+        drawAudioMeter(c, pic);
         drawReadoutBar(c, pic);
         drawTiles(c);
         drawRight(c);
@@ -1315,8 +1375,9 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     private void drawTiles(Canvas c) {
         float s = tileIcon(), half = tileHalf();
-        boolean[] on = {live, locked, stab, nr, peakingOn};
-        for (int i = 0; i < 5; i++) {
+        boolean[] on = {locked, stab, nr, peakingOn, tone};
+        for (int i = 0; i < TILE_COUNT; i++) {
+            if (!tileShown(i)) continue;
             float x = tileX(i), y = tileY(i), sc = press[i].f(), g = glow[i].f();
             boolean disabled = i == T_STAB && recording;
             int tile = SettingsSheet.blend(TILE, TILE_ON, g);
@@ -1330,12 +1391,18 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             int col = disabled ? 0x66FFFFFF : SettingsSheet.blend(WHITE, YELLOW, g);
             Icons.stroke(p, s, col);
             switch (i) {
-                case T_LIVE: Icons.eye(c, p, x, y, s, on[i], tile); break;
                 case T_LOCK: Icons.lock(c, p, x, y, s, on[i], tile); break;
                 case T_STAB: Icons.gyroscope(c, p, x, y, s, on[i]); break;
                 case T_NR: Icons.sparkles(c, p, x, y, s, on[i]); break;
+                case T_TONE: Icons.sun(c, p, x, y, s); break;
                 default: drawPeakingIcon(c, p, x, y, s); break;
             }
+            String tag = i == T_LOCK ? "AE/AF" : i == T_STAB ? "STAB" : i == T_NR ? "NR"
+                    : i == T_TONE ? "TONE" : "PEAK";
+            label.setTextSize(6.7f * dp);
+            label.setTextAlign(Paint.Align.CENTER);
+            label.setColor(disabled ? 0x55FFFFFF : SettingsSheet.blend(GREY, YELLOW, g));
+            c.drawText(tag, x, y + half + 9 * dp, label);
             c.restore();
         }
     }
@@ -1376,7 +1443,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         // right-side lens / focal label (tap opens the lens picker when there is a choice)
         DeviceSetup.Lens cl = currentLens();
         float lx = lensButtonX(), ly2 = lensY(), ls2 = press[B_LENS].f();
-        float lw2 = (por ? 64 : 96) * dp, lh2 = 19 * dp;
+        float lw2 = (por ? 48 : 96) * dp, lh2 = 19 * dp;
         c.save();
         c.scale(ls2, ls2, lx, ly2);
         rf.set(lx - lw2 / 2, ly2 - lh2, lx + lw2 / 2, ly2 + lh2);
@@ -1384,20 +1451,13 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         p.setStyle(Paint.Style.FILL);
         p.setColor(lensMenu ? TILE_ON : TILE);
         c.drawRoundRect(rf, 10 * dp, 10 * dp, p);
-        String name = cl == null ? "LENS"
-                : cl.front ? "FRONT"
-                : cl.name == null || cl.name.isEmpty() ? "LENS" : cl.name.toUpperCase(Locale.US);
-        String focal = (cl == null ? "—" : cl.label()) + "  " + formatZoom(zoom);
-        label.setTextSize(8f * dp);
-        label.setColor(recording ? 0x66FFFFFF : GREY);
-        c.drawText(name, lx, ly2 - 4 * dp, label);
-        value.setTextSize((por ? 10.5f : 11.5f) * dp);
-        value.setColor(lensMenu ? YELLOW : WHITE);
+        String focal = cl == null ? "—" : cl.front ? "FRONT" : cl.label();
+        value.setTextSize((por ? 12 : 13) * dp);
+        value.setColor(lensMenu || zoomOpen ? YELLOW : WHITE);
         value.setAlpha(recording ? 150 : 255);
-        c.drawText(focal, lx, ly2 + 8 * dp, value);
+        c.drawText(focal, lx, ly2 + 4.5f * dp, value);
         value.setColor(WHITE);
         value.setAlpha(255);
-        label.setColor(GREY);
         c.restore();
 
         // look pill (tap: Rec.709 <-> log); an icon-sized label in portrait
@@ -1474,9 +1534,6 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private void drawReadoutBar(Canvas c, RectF pic) {
         RectF[] lay = rowLayout();
         boolean auto = !manualExposureOn;
-        drawQuickChip(c, lay[Q_AE], Q_AE, "AE", "LOCK", aeLocked, false);
-        drawQuickChip(c, lay[Q_AF], Q_AF, "AF", "LOCK", afLocked, false);
-        drawQuickChip(c, lay[Q_STAB], Q_STAB, stab ? "ON" : "OFF", "STAB", stab, false);
         drawQuickChip(c, lay[Q_ISO], Q_ISO, isoText, auto ? "ISO A" : "ISO", !auto, auto);
         drawQuickChip(c, lay[Q_SHUTTER], Q_SHUTTER, shutterText, auto ? "SHUT A" : "SHUT", !auto, auto);
         drawQuickChip(c, lay[Q_WB], Q_WB, wbText, manualWbOn ? "WB" : "WB A", manualWbOn, !manualWbOn);
@@ -1493,11 +1550,11 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         boolean down = pressed == QUICK_BASE + index || (quickDragging && quickDrag == index);
         p.setShader(null);
         p.setStyle(Paint.Style.FILL);
-        p.setColor(selected ? 0x30F2A21A : down ? 0x2EFFFFFF : 0xA3161618);
+        p.setColor(selected ? 0x30F6C200 : down ? 0x2EFFFFFF : 0xA3161618);
         c.drawRoundRect(r, 9 * dp, 9 * dp, p);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(Math.max(1, selected ? 1.1f * dp : 0.6f * dp));
-        p.setColor(selected ? 0xB3FFA21A : 0x24FFFFFF);
+        p.setColor(selected ? 0xB3F6C200 : 0x24FFFFFF);
         c.drawRoundRect(r, 9 * dp, 9 * dp, p);
 
         value.setTextAlign(Paint.Align.CENTER);
@@ -1549,6 +1606,40 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             p.setColor(RED);
             rf.set(x0 + w - 6 * dp, y1 - hh + 4 * dp, x0 + w - 3 * dp, y1 - 4 * dp);
             c.drawRoundRect(rf, 1.5f * dp, 1.5f * dp, p);
+        }
+    }
+
+    /** Dual input meter: L/R bars sit beside the histogram, only while recording. */
+    private void drawAudioMeter(Canvas c, RectF pic) {
+        if (!audioOn || !recording || readout == null) return;
+        float w = 54 * dp, hh = 34 * dp;
+        float x0 = pic.left + 14 * dp + (histOn ? 100 * dp : 0);
+        float y1 = pic.bottom - 14 * dp;
+        p.setShader(null);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0x59000000);
+        rf.set(x0, y1 - hh, x0 + w, y1);
+        c.drawRoundRect(rf, 8 * dp, 8 * dp, p);
+        float barL = x0 + 16 * dp, barR = x0 + w - 6 * dp;
+        float top = y1 - hh + 7 * dp, bottom = y1 - 7 * dp;
+        float h = bottom - top;
+        label.setTextSize(7.2f * dp);
+        label.setTextAlign(Paint.Align.CENTER);
+        label.setColor(GREY);
+        c.drawText("L", barL - 7 * dp, top + h * 0.25f + 2.5f * dp, label);
+        c.drawText("R", barL - 7 * dp, top + h * 0.75f + 2.5f * dp, label);
+        for (int ch = 0; ch < 2; ch++) {
+            float lvl = ch == 0 ? audioL.f() : audioR.f();
+            float y = top + ch * h * 0.5f + 1.5f * dp;
+            float bh = h * 0.5f - 3 * dp;
+            rf.set(barL, y, barR, y + bh);
+            p.setColor(0x35FFFFFF);
+            c.drawRoundRect(rf, 2 * dp, 2 * dp, p);
+            float fill = Math.max(0.02f, Math.min(1f, lvl));
+            rf.set(barL, y, barL + (barR - barL) * fill, y + bh);
+            int col = lvl > 0.93f ? 0xFFFF453A : lvl > 0.76f ? 0xFFF6C200 : 0xFF34C759;
+            p.setColor(col);
+            c.drawRoundRect(rf, 2 * dp, 2 * dp, p);
         }
     }
 
@@ -1620,6 +1711,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     /** Persistent rail: stays visible (dimmed) while the chrome sleeps. */
     private void drawZoomSlider(Canvas c, RectF pic, float chromeAlpha) {
+        if (!zoomOpen && !zoomDragging && !pinching) return;
         if (zoomPresets.length < 2 || isSwitching() || lensMenu || proPanel != PANEL_NONE) return;
         float a = 0.52f + 0.48f * Math.max(0, Math.min(1, chromeAlpha));
         int layer = -1;
@@ -1672,7 +1764,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         if (zoomDragging || pinching) {
             p.setStyle(Paint.Style.STROKE);
             p.setStrokeWidth(1.3f * dp);
-            p.setColor(0x99FFD60A);
+            p.setColor(0x99F6C200);
             c.drawCircle(x, thumbY, 13 * dp, p);
         }
 
@@ -1700,6 +1792,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     }
 
     private int zoomHit(float x, float y, RectF pic) {
+        if (!zoomOpen && !zoomDragging && !pinching) return -1;
         if (zoomPresets.length < 2 || isSwitching()) return -1;
         RectF bar = zoomBarRect(pic);
         if (!bar.contains(x, y)) return -1;
@@ -2268,11 +2361,11 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
         boolean auto = proAuto();
         p.setStyle(Paint.Style.FILL);
-        p.setColor(auto ? 0x2EFF9F0A : 0x1AFFFFFF);
+        p.setColor(auto ? 0x2EF6C200 : 0x1AFFFFFF);
         c.drawRoundRect(proModeRect, 9 * dp, 9 * dp, p);
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(Math.max(1, 0.5f * dp));
-        p.setColor(auto ? 0x66FF9F0A : 0x33FFFFFF);
+        p.setColor(auto ? 0x66F6C200 : 0x33FFFFFF);
         c.drawRoundRect(proModeRect, 9 * dp, 9 * dp, p);
         value.setTextAlign(Paint.Align.CENTER);
         value.setTextSize(8.2f * dp);
@@ -2351,6 +2444,9 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
         // In portrait the record ring sits just above the rail; its bottom slop wins there.
         if (portrait() && near(x, y, shutterX(), shutterY(), shutterRing() + 8 * dp)) return B_SHUTTER;
+        // The settings button shares the bottom-right corner with the lower end of the zoom
+        // rail; the button must win the tap there.
+        if (near(x, y, settingsX(), settingsY(), (portrait() ? 28 : 32) * dp)) return B_SETTINGS;
         int q = quickHit(x, y);
         if (q >= 0) return q;
 
@@ -2363,7 +2459,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 && Math.abs(x - lensButtonX()) < (por ? 34 : 52) * dp
                 && Math.abs(y - lensY()) < (por ? 22 : 20) * dp) return B_LENS;
         float tr = (por ? 23 : 32) * dp;
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < TILE_COUNT; i++) {
+            if (!tileShown(i)) continue;
             if (near(x, y, tileX(i), tileY(i), tr)) return i;
         }
         if (near(x, y, shutterX(), shutterY(), shutterRing() + 8 * dp)) return B_SHUTTER;
@@ -2824,23 +2921,6 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         if (isSwitching()) return;
         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
         switch (i) {
-            case Q_AE:
-                aeLocked = !aeLocked;
-                cb.onToggleAeLock();
-                showHud(aeLocked ? "AE Lock On" : "AE Lock Off");
-                break;
-            case Q_AF:
-                afLocked = !afLocked;
-                cb.onToggleAfLock();
-                showHud(afLocked ? "AF Lock On" : "AF Lock Off");
-                break;
-            case Q_STAB:
-                if (!recording) {
-                    stab = !stab;
-                    syncGlow(false);
-                    cb.onStabilization(stab);
-                }
-                break;
             case Q_ISO:
             case Q_SHUTTER:
             case Q_WB:
@@ -2883,7 +2963,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     }
 
     private void click(int b) {
-        if (isSwitching() && b != B_GALLERY && b != B_MINIMAL) return;   // camera restarting
+        if (isSwitching() && b != B_GALLERY && b != B_MINIMAL && b != B_SETTINGS) return;   // camera restarting
         if (b >= ZOOM_CHIP && b < QUICK_BASE) {
             showControls();
             int k = b - ZOOM_CHIP;
@@ -2901,7 +2981,6 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             case B_SHUTTER: cb.onShutter(); break;
             case B_GALLERY: cb.onGallery(); break;
             case B_SETTINGS: if (!recording) cb.onSettings(); break;
-            case T_LIVE: live = !live; syncGlow(false); cb.onLiveView(live); break;
             case T_LOCK:
                 if (!locked && focusPx < 0) {
                     RectF pic = picture();
@@ -2913,10 +2992,21 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             case T_STAB: if (!recording) { stab = !stab; syncGlow(false); cb.onStabilization(stab); } break;
             case T_NR: nr = !nr; syncGlow(false); cb.onNoiseReduction(nr); break;
             case T_PEAK: peakingOn = !peakingOn; syncGlow(false); cb.onPeaking(peakingOn); break;
+            case T_TONE: tone = !tone; syncGlow(false); cb.onToneMapping(tone); break;
             case B_LOOK: if (!recording) cb.onLookToggle(); break;
             case B_RES: if (!recording) cb.onResolutionCycle(); break;
             case B_FPS: if (!recording) cb.onFpsCycle(); break;
-            case B_LENS: if (!recording && lenses.size() > 1) setLensMenu(!lensMenu); break;
+            case B_LENS:
+                if (recording) break;
+                if (!zoomOpen) {
+                    zoomOpen = true;
+                    if (lenses.size() > 1) setLensMenu(true);
+                    showControls();
+                } else {
+                    zoomOpen = false;
+                    setLensMenu(false);
+                }
+                break;
             default: break;
         }
         invalidate();
@@ -2955,6 +3045,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         moving |= thumbPop.step(dt);
         moving |= sunOffset.step(dt);
         moving |= audioLevel.step(dt);
+        moving |= audioL.step(dt);
+        moving |= audioR.step(dt);
         moving |= hudAlpha.step(dt);
         moving |= lensMenuA.step(dt);
         moving |= cover.step(dt);

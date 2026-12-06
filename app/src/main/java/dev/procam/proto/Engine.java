@@ -127,6 +127,8 @@ final class Engine {
     static boolean filmShutter = true;       // 180-degree shutter while calm (AeController)
     // Audio input route for the next clip (see AudioRouting). null = follow the saved setting.
     static volatile String audioSourceOverride;
+    /** true = mono audio track (half the bitrate), false = stereo. */
+    static volatile boolean audioMono;
     private AeController ae;
     private int aeRequestFrames;
     private float liftAnchor = 1.275f;   // highlight cap (HIGH_CAP of clip) in scene-linear units
@@ -199,7 +201,7 @@ final class Engine {
     private volatile float zebraHighIre = 95f, zebraLowIre = -1f;
     private volatile PreviewAnalysis previewAnalysis;
     private int analysisCall;
-    private static final int ANALYSIS_W = 160;
+    private static final int ANALYSIS_W = 480;
     private static final class Pending {
         final Image img;
         final long ts;
@@ -365,6 +367,10 @@ final class Engine {
      */
     static void setAudioSource(String source) {
         audioSourceOverride = source == null ? null : AudioRouting.normalize(source);
+    }
+
+    static void setAudioMono(boolean mono) {
+        audioMono = mono;
     }
 
     private String currentAudioSource() {
@@ -2370,6 +2376,8 @@ final class Engine {
         int fps;
         boolean locked;
         float audioDb = -90;
+        float audioDbL = -90;
+        float audioDbR = -90;
         final int[] histogram = new int[64];   // luma of the viewfinder frame
         // continuous manual state (requested values, for the readout bar / debug)
         boolean manualExposure, manualWb, manualFocus;
@@ -2407,7 +2415,11 @@ final class Engine {
         Float fd = res.get(CaptureResult.LENS_FOCUS_DISTANCE);
         r.focusDiopters = fd != null ? fd : (manualFocusDiopters >= 0 ? manualFocusDiopters : lastAfFocusDiopters);
         AudioEncoder a = audio;
-        if (recording && a != null) r.audioDb = a.levelDb;
+        if (recording && a != null) {
+            r.audioDb = a.levelDb;
+            r.audioDbL = a.levelDbL;
+            r.audioDbR = a.levelDbR;
+        }
         // histogram of the ISP luma (every 8th pixel)
         Image.Plane y = isp.getPlanes()[0];
         ByteBuffer yb = y.getBuffer();
@@ -3420,7 +3432,7 @@ final class Engine {
             if (stab != null) stab.enabled = eis;
             // Audio and video share the same time base. Starting audio first also gives the muxer
             // its second track sooner, so the first video samples are not held back.
-            audio = new AudioEncoder(m, recordBaseNs, context, currentAudioSource());
+            audio = new AudioEncoder(m, recordBaseNs, context, currentAudioSource(), audioMono);
             audio.start();
             recording = true;
             streamRaw(true);

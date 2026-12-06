@@ -6,7 +6,9 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.os.Bundle;
@@ -99,6 +101,13 @@ public class MainActivity extends Activity {
         reflectSettingsInUi();
         ui.setSwitching(formatLabel());
         switching = true;
+        ui.postDelayed(() -> {
+            // A wedged camera provider must not lock the whole viewfinder behind the cover.
+            if (switching) {
+                switching = false;
+                ui.setSwitching(null);
+            }
+        }, 5000);
         engine = new Engine(this);
         engine.setListener(engineListener);
         applyMonitoringToEngine();
@@ -175,6 +184,11 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     ui.setRecording(recording);
                     sheet.setRecording(recording);
+                    // One take, one perspective: turning the phone mid-recording would only
+                    // confuse playback orientation and force a camera restart.
+                    setRequestedOrientation(recording
+                            ? ActivityInfo.SCREEN_ORIENTATION_LOCKED
+                            : ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
                     if (recording) {
                         if (settings.screenOffRecord) RecordingService.start(MainActivity.this);
                         // let the display time out during long takes instead of holding it awake
@@ -318,6 +332,25 @@ public class MainActivity extends Activity {
         if (hasFocus) hideSystemBars();
     }
 
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        // The activity is not recreated for rotation. The camera's sensor-to-display
+        // rotation is fixed when the session opens, so rebuild the pipeline for the new
+        // display orientation (the recording path is orientation-locked and never lands here).
+        if (sheet != null) sheet.close();
+        if (ui != null) {
+            ui.setFormat(resLabel(setup != null ? setup.outH : settings.size()[1]),
+                    setup != null ? setup.fps : settings.fpsValue(),
+                    setup != null ? setup.outW : settings.size()[0],
+                    setup != null ? setup.outH : settings.size()[1]);
+        }
+        if (engine != null && !engine.isRecording()) {
+            ui.setSwitching("Rotating camera");
+            restartPipeline();
+        }
+    }
+
     private void hideSystemBars() {
         WindowInsetsController c = getWindow().getInsetsController();
         if (c == null) return;
@@ -380,6 +413,7 @@ public class MainActivity extends Activity {
         Engine.manualWbMode = Settings.WB_MODES[settings.wb];
         Engine.manualFocusDiopters = settings.manualFocusOn ? settings.focusDiopters : -1f;
         Engine.setAudioSource(settings.audioSource);
+        Engine.setAudioMono(settings.audioChannels == 1);
         AudioEncoder.setGainDb(settings.audioGainDb());
         NoiseReducer.grain = Settings.GRAIN[settings.grain];
         applyDenoise(settings.denoise);
@@ -389,12 +423,13 @@ public class MainActivity extends Activity {
     private void applyMonitoringToEngine() {
         if (engine == null) return;
         engine.setPreviewAnalyzerEnabled(settings.peaking || settings.zebra || settings.clipping);
-        engine.setPeakingThreshold(settings.peaking ? 22 : 255);
+        int peakingThreshold = settings.peakingSensitivity == 0 ? 110
+                : settings.peakingSensitivity == 2 ? 45 : 70;
+        engine.setPeakingThreshold(settings.peaking ? peakingThreshold : 255);
         engine.setZebraThresholds(settings.zebra ? settings.zebraIre : 109f, -1f);
     }
 
     private void reflectSettingsInUi() {
-        ui.setLive(settings.live);
         ui.setStab(settings.eis);
         ui.setNr(settings.nr);
         ui.setTone(settings.tone);
@@ -409,6 +444,8 @@ public class MainActivity extends Activity {
         ui.setShutterUnit(settings.shutterAngleView);
         ui.setMonitoring(settings.peaking, settings.zebra, settings.clipping);
         ui.setMonitoringThresholds(settings.zebraIre, settings.clipIre);
+        ui.setPeakingLook(settings.peakingStyle, settings.peakingSensitivity);
+        ui.setSideButtons(settings.sideButtons);
         int w = setup != null ? setup.outW : settings.size()[0], h = setup != null ? setup.outH : settings.size()[1];
         int fps = setup != null ? setup.fps : settings.fpsValue();
         ui.setFormat(resLabel(h), fps, w, h);
@@ -508,13 +545,11 @@ public class MainActivity extends Activity {
             case "clipping":
             case "zebraIre":
             case "clipIre":
+            case "peakingSensitivity":
                 applyMonitoringToEngine();
                 break;
             case "shutterAngleView":
                 break;   // UI preference only
-            case "live":
-                engine.setRawPreview(settings.live);
-                break;
             case "screenOffRecord":
                 if (!settings.screenOffRecord && engine.isRecording()) RecordingService.stop(this);
                 break;
@@ -524,12 +559,17 @@ public class MainActivity extends Activity {
             case "audioSource":
                 Engine.setAudioSource(settings.audioSource);
                 break;
+            case "audioChannels":
+                Engine.setAudioMono(settings.audioChannels == 1);
+                break;
             case "audioGain":
                 AudioEncoder.setGainDb(settings.audioGainDb());
                 break;
             case "grid":
             case "histogram":
             case "audioMeter":
+            case "peakingStyle":
+            case "sideButtons":
                 break;   // reflectSettingsInUi below
             default:
                 break;
@@ -1039,7 +1079,7 @@ public class MainActivity extends Activity {
         engine.setZoom(settings.zoom);
         engine.openCamera(degrees[getDisplay().getRotation()], fmt,
                 getIntent().getIntExtra("outw", 0), getIntent().getIntExtra("outh", 0));
-        engine.setRawPreview(settings.live);
+        engine.setRawPreview(false);
     }
 
     private boolean stopped;

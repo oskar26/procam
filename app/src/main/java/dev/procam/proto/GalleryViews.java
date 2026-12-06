@@ -41,7 +41,7 @@ final class GalleryStyle {
     static final int CARD = 0xFF141416;
     static final int CARD_2 = 0xFF1C1C1E;
     static final int CARD_3 = 0xFF2C2C2E;
-    static final int YELLOW = 0xFFFFD60A;
+    static final int YELLOW = 0xFFF6C200;
     static final int WHITE = 0xFFFFFFFF;
     static final int GREY = 0xFF98989F;
     static final int GREY_DARK = 0xFF6E6E73;
@@ -747,7 +747,7 @@ class GalleryThumbView extends View implements GalleryThumbTarget {
         }
 
         if (highlighted) {
-            fill.setColor(0x14FFD60A);
+            fill.setColor(0x14F6C200);
             canvas.drawRoundRect(thumbRect, radius, radius, fill);
         }
 
@@ -828,7 +828,7 @@ class GalleryEmptyArt extends View {
 
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(0x0FFFD60A);
+        paint.setColor(0x0FF6C200);
         canvas.drawCircle(cx, cy, s * 0.47f, paint);
 
         paint.setStyle(Paint.Style.FILL);

@@ -15,7 +15,7 @@ import android.hardware.camera2.CaptureRequest;
  * changed by an old row to its continuous value, so both paths keep working during migration.
  */
 final class Settings {
-    static final int SCHEMA = 3;
+    static final int SCHEMA = 4;
     /** Fallback manual ranges when a device does not report its own. */
     static final int ISO_MIN = 25, ISO_MAX = 51200;
 
@@ -51,6 +51,12 @@ final class Settings {
     static final String[] AUDIO_SOURCE_IDS = {"auto", "builtin", "wired", "usb", "bluetooth"};
     static final String[] AUDIO_GAIN_NAMES = {"-12 dB", "-6 dB", "0 dB", "+6 dB", "+12 dB"};
     static final float[] AUDIO_GAIN_DB = {-12f, -6f, 0f, 6f, 12f};
+    static final String[] AUDIO_CHANNEL_NAMES = {"Stereo", "Mono"};
+    static final String[] PEAKING_STYLE_NAMES = {"Classic", "Neon", "Ember"};
+    static final String[] PEAKING_SENSITIVITY_NAMES = {"Low", "Balanced", "High"};
+    /** Side-tile bit mask, matching CameraUi's T_LOCK..T_PEAK order. */
+    static final int SIDE_LOCK = 1, SIDE_STAB = 2, SIDE_NR = 4, SIDE_PEAK = 8, SIDE_TONE = 16;
+    static final int SIDE_ALL = SIDE_LOCK | SIDE_STAB | SIDE_NR | SIDE_PEAK | SIDE_TONE;
 
     // restart-level
     int res, aspect, fps, bitrate = 1, codec;
@@ -85,6 +91,14 @@ final class Settings {
     String audioSource = "auto";
     /** Input gain in {@link #AUDIO_GAIN_DB}, applied before the encoder's soft limiter. */
     int audioGain = 2;
+    /** 0 = stereo track, 1 = mono track. */
+    int audioChannels;
+    /** Focus peaking look: 0 Classic, 1 Neon, 2 Ember. */
+    int peakingStyle;
+    /** Focus peaking sensitivity: 0 Low, 1 Balanced, 2 High. */
+    int peakingSensitivity = 1;
+    /** Visible left-hand side tiles, bit mask of SIDE_*. */
+    int sideButtons = SIDE_ALL;
 
     private final SharedPreferences prefs;
     // snapshots so an index written by an old row can be noticed without confusing our own writes
@@ -103,7 +117,7 @@ final class Settings {
         eis = prefs.getBoolean("eis", true);
         tone = prefs.getBoolean("tone", true);
         filmShutter = prefs.getBoolean("film", true);
-        live = prefs.getBoolean("live", false);
+        live = false;   // the old RAW "live view" experiment; the standard ISP viewfinder is always used
         monitor709 = prefs.getBoolean("monitor709", true);
         grid = prefs.getBoolean("grid", false);
         histogram = prefs.getBoolean("histogram", true);
@@ -124,6 +138,12 @@ final class Settings {
         zoom = prefs.getFloat("zoom", 1f);
         audioSource = normalizeAudioSource(prefs.getString("audioSource", "auto"));
         audioGain = clamp(prefs.getInt("audioGain", 2), AUDIO_GAIN_NAMES.length);
+        audioChannels = clamp(prefs.getInt("audioChannels", 0), AUDIO_CHANNEL_NAMES.length);
+        peakingStyle = clamp(prefs.getInt("peakingStyle", 0), PEAKING_STYLE_NAMES.length);
+        peakingSensitivity = clamp(prefs.getInt("peakingSensitivity", 1),
+                PEAKING_SENSITIVITY_NAMES.length);
+        sideButtons = prefs.getInt("sideButtons", SIDE_ALL) & SIDE_ALL;
+        if (sideButtons == 0 || schema < 4) sideButtons = SIDE_ALL;
 
         // Continuous manual values, migrated from the old preset indices exactly once.
         isoValue = prefs.getInt("isoValue", MANUAL_ISO[manualIso]);
@@ -214,7 +234,11 @@ final class Settings {
                 .putFloat("zoom", zoom)
                 .putString("camera", camera)
                 .putString("audioSource", audioSource)
-                .putInt("audioGain", audioGain).apply();
+                .putInt("audioGain", audioGain)
+                .putInt("audioChannels", audioChannels)
+                .putInt("peakingStyle", peakingStyle)
+                .putInt("peakingSensitivity", peakingSensitivity)
+                .putInt("sideButtons", sideButtons).apply();
     }
 
     /**

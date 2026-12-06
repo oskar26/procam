@@ -45,7 +45,7 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
 
     private static final int BG = 0xFF1C1C1E, CARD = 0xFF2C2C2E, SEP = 0xFF3A3A3C,
             LABEL = 0xFFFFFFFF, SECONDARY = 0xFFA1A1A6, TERTIARY = 0xFF8E8E93,
-            ACCENT = 0xFFFFD60A, GREEN = 0xFF34C759, CHEVRON = 0xFF8E8E93,
+            ACCENT = 0xFFF6C200, GREEN = 0xFF34C759, CHEVRON = 0xFF8E8E93,
             SOON = 0xFFAEAEB2, SOON_BG = 0xFF3A3A3C;
     private static final String[] TABS = {"Camera", "Tools", "Audio"};
 
@@ -254,6 +254,8 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
     private void buildCamera() {
         section("FORMAT");
         LinearLayout fmt = group();
+        fmt.addView(new FormatPreview(getContext()),
+                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, i(84)));
 
         String[] resSubs = new String[Settings.RES_NAMES.length];
         for (int k = 0; k < resSubs.length; k++) {
@@ -371,12 +373,42 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
 
         section("MONITORING");
         LinearLayout monitor = group();
-        switchRow(monitor, "Live view", "Show the processed pipeline in the viewfinder", st.live,
-                true, v -> { st.live = v; changed("live"); });
         switchRow(monitor, "Histogram", "Live luminance graph", st.histogram, true,
                 v -> { st.histogram = v; changed("histogram"); });
-        soonRow(monitor, "Overexposure (zebra)", "Stripes on highlights above the clipping point");
-        soonRow(monitor, "Focus peaking", "Highlights the sharpest edges");
+        switchRow(monitor, "Overexposure (zebra)", "Stripes on highlights above the clipping point",
+                st.zebra, true, v -> { st.zebra = v; changed("zebra"); });
+        switchRow(monitor, "Clipping (red)", "Solid red on pixels that hit the top end",
+                st.clipping, true, v -> { st.clipping = v; changed("clipping"); });
+        switchRow(monitor, "Focus peaking", "Highlights the sharpest edges in the viewfinder",
+                st.peaking, true, v -> { st.peaking = v; changed("peaking"); });
+        if (st.peaking) {
+            choiceRow(monitor, "peakingStyle", "Peaking style", "Colour of the edge overlay",
+                    Settings.PEAKING_STYLE_NAMES, null, null, st.peakingStyle, true,
+                    v -> { st.peakingStyle = v; changed("peakingStyle"); });
+            choiceRow(monitor, "peakingSensitivity", "Peaking sensitivity",
+                    "How much detail qualifies as an edge", Settings.PEAKING_SENSITIVITY_NAMES,
+                    null, null, st.peakingSensitivity, true,
+                    v -> { st.peakingSensitivity = v; changed("peakingSensitivity"); });
+        }
+
+        section("SIDE BUTTONS");
+        LinearLayout sides = group();
+        switchRow(sides, "Focus lock", "Tap-to-lock tile", (st.sideButtons & Settings.SIDE_LOCK) != 0,
+                true, v -> { setSideButton(Settings.SIDE_LOCK, v); });
+        switchRow(sides, "Stabilization", "Fast on/off tile",
+                (st.sideButtons & Settings.SIDE_STAB) != 0, true,
+                v -> { setSideButton(Settings.SIDE_STAB, v); });
+        switchRow(sides, "Noise reduction", "Fast on/off tile",
+                (st.sideButtons & Settings.SIDE_NR) != 0, true,
+                v -> { setSideButton(Settings.SIDE_NR, v); });
+        switchRow(sides, "Peaking", "Fast on/off tile",
+                (st.sideButtons & Settings.SIDE_PEAK) != 0, true,
+                v -> { setSideButton(Settings.SIDE_PEAK, v); });
+        switchRow(sides, "Tone mapping", "Fast on/off tile",
+                (st.sideButtons & Settings.SIDE_TONE) != 0, true,
+                v -> { setSideButton(Settings.SIDE_TONE, v); });
+        footnote("Keep the side column for controls you change while shooting. Hidden tiles stay "
+                + "available in this sheet; at least one tile is always shown.");
 
         section("POWER");
         LinearLayout power = group();
@@ -412,7 +444,12 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
                 Settings.AUDIO_SOURCE_NAMES, null, null,
                 Settings.audioSourceIndex(st.audioSource), !recording,
                 v -> { st.setAudioSourceIndex(v); changed("audioSource"); });
-        infoRow(input, "48 kHz  ·  stereo  ·  AAC-LC 256 kbps");
+        choiceRow(input, "audioChannels", "Channels", "Stereo keeps both microphones separate",
+                Settings.AUDIO_CHANNEL_NAMES, null, null, st.audioChannels, !recording,
+                v -> { st.audioChannels = v; changed("audioChannels"); });
+        infoRow(input, st.audioChannels == 1
+                ? "48 kHz  ·  mono  ·  AAC-LC 128 kbps"
+                : "48 kHz  ·  stereo  ·  AAC-LC 256 kbps");
 
         section("MONITORING");
         LinearLayout monitor = group();
@@ -436,12 +473,50 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
                 + "videos, photos, location, accounts or file names.");
     }
 
+    /** Live framing diagram: the selected sensor aspect inside the settings card. */
+    private final class FormatPreview extends View {
+        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF r = new RectF();
+
+        FormatPreview(Context c) { super(c); }
+
+        @Override protected void onDraw(Canvas c) {
+            int[] sz = st.size();
+            float availW = getWidth() - i(32), availH = getHeight() - i(16);
+            float ar = (float) sz[0] / Math.max(1, sz[1]);
+            float fw = availW, fh = fw / ar;
+            if (fh > availH) { fh = availH; fw = fh * ar; }
+            float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            r.set(cx - fw / 2, cy - fh / 2, cx + fw / 2, cy + fh / 2);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFF161618);
+            c.drawRoundRect(r, i(6), i(6), p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(Math.max(1, i(1)));
+            p.setColor(ACCENT);
+            c.drawRoundRect(r, i(6), i(6), p);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xCCFFFFFF);
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setTextSize(i(11));
+            c.drawText(Settings.ASPECT_NAMES[st.aspect] + "  ·  " + sz[0] + " × " + sz[1],
+                    cx, cy + i(4), p);
+        }
+    }
+
     private void formatFootnote() {
         int[] sz = caps != null ? new int[]{caps.outW, caps.outH} : st.size();
         int fps = caps != null ? caps.fps : st.fpsValue();
         String codec = caps == null ? "" : (caps.tenBit ? "  ·  HEVC 10-bit" : "  ·  H.264 8-bit");
         footnote((recording ? "Stop recording to change the format. " : "Format changes restart the camera. ")
                 + "Output " + sz[0] + " × " + sz[1] + " at " + fps + " fps" + codec + ".");
+    }
+
+    private void setSideButton(int flag, boolean on) {
+        int next = on ? (st.sideButtons | flag) : (st.sideButtons & ~flag);
+        if (next == 0) next = flag;   // never empty: the lock tile is also the focus reset
+        st.sideButtons = next;
+        changed("sideButtons");
     }
 
     private void changed(String key) {
