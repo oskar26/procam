@@ -1,14 +1,12 @@
 # ProCam website
 
-Static site for ProCam — plain HTML, CSS and a little vanilla JS. No build step,
-no framework, no dependencies beyond the Inter / IBM Plex Mono webfonts
-(system-font fallbacks are in place if fonts fail to load).
+Static GitHub Pages site for ProCam: plain HTML, CSS, and vanilla JavaScript.
+No build step, no framework, and zero external requests (fonts are self-hosted
+under `assets/fonts/`).
 
 ## Publish on GitHub Pages
 
-The site is deployed by a GitHub Actions workflow. Create
-`.github/workflows/pages.yml` once with this content
-(**Add file → Create new file** in the GitHub web UI, or commit it locally):
+Create `.github/workflows/pages.yml` once with this workflow:
 
 ```yaml
 name: Pages
@@ -57,9 +55,8 @@ jobs:
 Then:
 
 1. Merge `site/` to `main`.
-2. In the repository: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-3. Done — the site goes live at `https://oskar26.github.io/procam/`.
-   Every later push to `main` that touches `site/` redeploys it automatically.
+2. In the repository, go to **Settings > Pages > Build and deployment > Source: GitHub Actions**.
+3. The site publishes at `https://oskar26.github.io/procam/` and redeploys whenever `site/` changes on `main`.
 
 ## Preview locally
 
@@ -68,21 +65,25 @@ python3 -m http.server 8000 --directory site
 # open http://localhost:8000
 ```
 
-## Layout
+## Files
 
 | File | Purpose |
 |---|---|
-| `index.html` | The whole page. Copy is kept factual and close to the main README. |
-| `styles.css` | Palette and type follow the app: charcoal plate, aperture yellow, mono readouts. |
-| `script.js` | Screenshot viewer only (thumbnails, prev/next, arrow keys). Works without JS, just without switching. |
-| `assets/screenshots/` | Web-optimised copies (1440px, JPEG q82) of the screenshots in `docs/screenshots/`. |
-| `assets/icon.svg`, `assets/apple-touch-icon.png` | App icon, copied from `docs/`. |
+| `index.html` | Single-page product site. All technical facts are synced to `app/src/main/java/dev/procam/proto/`. |
+| `fonts.css` | `@font-face` declarations pointing to local WOFF2 files in `assets/fonts/`. |
+| `styles.css` | OKLCH-calibrated darkroom charcoal palette anchored to `icon.svg`, single accent, responsive breakpoints. |
+| `script.js` | Mobile `<dialog>` drawer, active nav observer, `ColorSpaces.java` transfer curve plotter, screenshot viewer with `<dialog>` lightbox, `Settings.java` bitrate/storage estimator, and clipboard copy. |
+| `assets/fonts/` | Self-hosted `Instrument Sans` (variable) and `IBM Plex Mono` (400/500) WOFF2 subsets, SIL OFL 1.1. |
+| `assets/screenshots/` | Web-optimised copies (1440x654 JPEG) of `docs/screenshots/`. |
+| `assets/icon.svg`, `assets/apple-touch-icon.png` | App icon assets copied from `docs/`. |
 
-## Updating screenshots or the version
+## Credits and licenses
 
-- Replace a file in `assets/screenshots/` with a fresh capture of the same name,
-  resized to 1440px wide, JPEG quality ~82 (keeps the page under ~1 MB).
-- Keep `docs/screenshots/` (used by the README) in sync when you recapture.
-- When the version changes, update the three spots that name it:
-  the header pill and hero eyebrow in `index.html`, and the footer line.
-  The current build is `0.3.0-beta` “Latitude” (see `app/build.gradle`).
+- Fonts: **Instrument Sans** and **IBM Plex Mono** (SIL Open Font License 1.1, license files included in `assets/fonts/`).
+- UI icons: **Phosphor Icons** regular paths (MIT License).
+
+## Updating version or screenshots
+
+- Replace files in `assets/screenshots/` at 1440x654 JPEG (and keep `docs/screenshots/` in sync).
+- When `versionName` or `versionCode` changes in `app/build.gradle`, update `index.html` (JSON-LD metadata, hero compatibility strip, known limitations summary, and Install panel).
+- When curves change in `ColorSpaces.java` or sizing/bitrate constants change in `Settings.java` / `DeviceSetup.java`, update the matching formulas in `script.js`.
