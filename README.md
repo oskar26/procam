@@ -9,7 +9,8 @@ with gyro stabilization, film-like noise reduction, an iPhone-style auto look an
 <p align="center"><img src="docs/screenshots/viewfinder.jpg" alt="Viewfinder"></p>
 
 <p align="center"><b><a href="https://oskar26.github.io/procam/">Website: oskar26.github.io/procam</a></b> —
-shot-by-shot walkthrough, the full feature list and requirements.</p>
+shot-by-shot walkthrough, the full feature list and requirements.<br>
+<sub>The page lives in <a href="docs/">docs/</a>; how to publish it is in <a href="docs/SITE.md">docs/SITE.md</a>.</sub></p>
 
 > **Beta. Snapdragon 8 Gen 2 or equivalent required.** The current build is `0.3.0-beta "Latitude"`.
 > ProCam works only on phones with a Snapdragon chip — MediaTek and Exynos phones are not supported because
