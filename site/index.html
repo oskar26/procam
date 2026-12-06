@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ProCam — RAW video for Android</title>
+  <meta name="description" content="ProCam develops every frame from the sensor's RAW data on the GPU and records 10-bit HEVC — with gyro stabilization, film-like noise reduction, an iPhone-style auto look and 14 pro log profiles.">
+  <meta name="theme-color" content="#0c0d0f">
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="ProCam — RAW video for Android">
+  <meta property="og:description" content="Every frame developed from RAW sensor data on the GPU, recorded as 10-bit HEVC. Gyro stabilization, 14 log profiles, no artificial sharpening.">
+  <meta property="og:url" content="https://oskar26.github.io/procam/">
+  <meta property="og:image" content="https://oskar26.github.io/procam/assets/screenshots/viewfinder.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="ProCam — home">
+        <img src="assets/icon.svg" alt="" width="32" height="32">
+        <span class="brand-name">ProCam</span>
+        <span class="brand-version">0.3.0-beta</span>
+      </a>
+      <nav class="site-nav" aria-label="Sections">
+        <a href="#picture">Picture</a>
+        <a href="#motion">Motion</a>
+        <a href="#log">Log</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#specs">Specs</a>
+        <a href="#requirements">Requirements</a>
+      </nav>
+      <a class="button button-primary button-small" href="https://github.com/oskar26/procam/releases">Download</a>
+    </div>
+  </header>
+
+  <main id="top">
+
+    <!-- Hero -->
+    <section class="hero container">
+      <p class="eyebrow">Raw video for Android · 0.3.0-beta “Latitude”</p>
+      <h1>Shot from the sensor,<br>not the phone&rsquo;s video pipeline.</h1>
+      <p class="hero-lede">
+        Phone cameras run every video through sharpening, smoothing and HDR processing you can&rsquo;t turn off.
+        ProCam skips that pipeline: it reads the RAW sensor frames itself and develops them like a cinema
+        camera would — soft, natural, and ready to grade.
+      </p>
+      <div class="hero-actions">
+        <a class="button button-primary" href="https://github.com/oskar26/procam/releases">Download for Android</a>
+        <a class="button button-ghost" href="https://github.com/oskar26/procam">Source on GitHub</a>
+      </div>
+
+      <dl class="hero-specs" aria-label="Key facts">
+        <div>
+          <dt>Sensor</dt>
+          <dd>RAW10 / 12 / 16</dd>
+        </div>
+        <div>
+          <dt>Output</dt>
+          <dd>HEVC Main10, 10-bit</dd>
+        </div>
+        <div>
+          <dt>Log profiles</dt>
+          <dd>14, with real gamuts</dd>
+        </div>
+        <div>
+          <dt>Platform</dt>
+          <dd>Snapdragon 8 Gen 2+</dd>
+        </div>
+      </dl>
+
+      <figure class="shot shot-hero">
+        <img src="assets/screenshots/viewfinder.jpg" alt="ProCam viewfinder showing a mountain ridge in fog, with histogram, 4K 24 fps readout and record button" width="1440" height="654" fetchpriority="high">
+        <figcaption>
+          <span>Viewfinder — Rec.709 auto look, 24&nbsp;mm. Every readout lives in the bar below the picture.</span>
+          <span class="shot-meta">4K · 24 fps · 1/100 · ISO 118</span>
+        </figcaption>
+      </figure>
+
+      <p class="beta-note">
+        <strong>Beta.</strong> ProCam currently works only on Snapdragon phones — MediaTek and Exynos are not
+        supported, for hardware reasons. Expect rough edges; please
+        <a href="https://github.com/oskar26/procam/issues">report them</a>.
+      </p>
+    </section>
+
+    <!-- 01 Picture -->
+    <section class="section container" id="picture">
+      <div class="section-head">
+        <p class="section-label"><span>01</span> Picture</p>
+        <h2>Developed from RAW, frame by frame.</h2>
+      </div>
+      <div class="split">
+        <div class="split-text">
+          <p class="section-lede">
+            Each frame is developed from the sensor&rsquo;s RAW data on the GPU (OpenGL&nbsp;ES&nbsp;3.2) and
+            recorded as HEVC Main10. Colour comes from the sensor&rsquo;s own calibration — the DNG colour
+            matrices — not from a phone manufacturer&rsquo;s idea of what a picture should look like.
+          </p>
+          <dl class="rows">
+            <div>
+              <dt>Rec.709 auto look</dt>
+              <dd>Smooth auto exposure and highlight-protecting tone mapping, in the spirit of the iPhone — without the over-sharpening.</dd>
+            </div>
+            <div>
+              <dt>No artificial detail</dt>
+              <dd>No added sharpening and no smoothing. Highlight recovery keeps bright skies and lamps from clipping harshly.</dd>
+            </div>
+            <div>
+              <dt>Noise &amp; grain</dt>
+              <dd>Motion-aware temporal and colour noise reduction — no ghosting — with Light, Balanced and Strong levels, plus Natural, Fine or Clean grain.</dd>
+            </div>
+            <div>
+              <dt>Manual control</dt>
+              <dd>Shutter speed, ISO, white-balance preset and focus-distance preset, next to auto exposure and the 180° shutter. Tap to focus and expose; AE/AF lock included.</dd>
+            </div>
+          </dl>
+        </div>
+        <figure class="shot">
+          <img src="assets/screenshots/recording.jpg" alt="Recording at 4K24 with timer, audio meter, Kelvin, EV and battery readouts below the picture" width="1440" height="654" loading="lazy" decoding="async">
+          <figcaption>
+            <span>Recording — the timer turns red, everything else stays put.</span>
+            <span class="shot-meta">REC · 00:00:04</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- 02 Motion -->
+    <section class="section container" id="motion">
+      <div class="section-head">
+        <p class="section-label"><span>02</span> Motion</p>
+        <h2>Steady files. An honest viewfinder.</h2>
+      </div>
+      <div class="split split-reverse">
+        <div class="split-text">
+          <p class="section-lede">
+            Gyro stabilization works with look-ahead, rolling-shutter correction and OIS compensation.
+            The viewfinder stays unstabilized and responsive — the recorded file is the stabilized one.
+          </p>
+          <dl class="rows">
+            <div>
+              <dt>Gyro stabilization</dt>
+              <dd>Look-ahead smoothing applied to the recording, with rolling-shutter correction. You frame on the raw picture, not on a smoothed preview.</dd>
+            </div>
+            <div>
+              <dt>180° shutter</dt>
+              <dd>Cinematic motion blur when the phone is steady, derived from the chosen frame rate.</dd>
+            </div>
+            <div>
+              <dt>Anti-flicker</dt>
+              <dd>50&nbsp;Hz or 60&nbsp;Hz mains compensation for artificial light.</dd>
+            </div>
+          </dl>
+        </div>
+        <figure class="shot">
+          <img src="assets/screenshots/motion.jpg" alt="Motion settings: stabilization and rolling-shutter correction on, 180 degree shutter on, anti-flicker set to 50 Hz" width="1440" height="654" loading="lazy" decoding="async">
+          <figcaption>
+            <span>Motion settings — stabilization crops 1.2&times;.</span>
+            <span class="shot-meta">50 Hz</span>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- 03 Log -->
+    <section class="section container" id="log">
+      <div class="section-head">
+        <p class="section-label"><span>03</span> Log &amp; colour</p>
+        <h2>Flat when you want it flat.</h2>
+      </div>
+      <div class="split">
+        <div class="split-text">
+          <p class="section-lede">
+            Fourteen log profiles, each with its real gamut — or record the Rec.709 auto look and be done.
+            “Show log as Rec.709” keeps the viewfinder normal while the file stays log, so you can expose
+            by eye and grade later.
+          </p>
+          <dl class="rows">
+            <div>
+              <dt>Monitoring overlays</dt>
+              <dd>Focus peaking in Classic, Neon and Ember styles at three sensitivities, zebra for overexposure and a solid red clipping warning. All preview-only — nothing reaches the recording.</dd>
+            </div>
+            <div>
+              <dt>Every lens, by name</dt>
+              <dd>Ultra-wide, wide, telephoto and front — every RAW-capable camera the phone exposes, with its focal length in millimetres. The zoom rail snaps to the optical stops, then continues into digital zoom.</dd>
+            </div>
+          </dl>
+        </div>
+        <figure class="shot">
+          <img src="assets/screenshots/log-profiles.jpg" alt="Log profile list: ARRI LogC3, ARRI LogC4, Sony S-Log3, Panasonic V-Log, Fujifilm F-Log" width="1440" height="654" loading="lazy" decoding="async">
+          <figcaption>
+            <span>Log profiles — ARRI, Sony, Panasonic, Fujifilm and more.</span>
+            <span class="shot-meta">14 profiles</span>
+          </figcaption>
+        </figure>
+      </div>
+
+      <ul class="profile-index" aria-label="All 14 log profiles">
+        <li>ARRI LogC3</li>
+        <li>ARRI LogC4</li>
+        <li>Sony S-Log3</li>
+        <li>Panasonic V-Log</li>
+        <li>Fujifilm F-Log</li>
+        <li>Fujifilm F-Log2</li>
+        <li>Canon Log 3</li>
+        <li>Apple Log</li>
+        <li>RED Log3G10</li>
+        <li>DaVinci Intermediate</li>
+        <li>ACEScct</li>
+        <li>Nikon N-Log</li>
+        <li>DJI D-Log</li>
+        <li>HLG</li>
+      </ul>
+      <p class="profile-note">Each profile with its native gamut — ARRI Wide Gamut 3/4, S-Gamut3.Cine, V-Gamut and the rest — plus a free gamut choice.</p>
+    </section>
+
+    <!-- Screenshots -->
+    <section class="section container" id="screenshots">
+      <div class="section-head">
+        <p class="section-label"><span>04</span> Screenshots</p>
+        <h2>The interface, as it is.</h2>
+      </div>
+
+      <figure class="viewer" id="viewer" tabindex="0" aria-label="Screenshot viewer. Use the arrow keys to browse.">
+        <div class="viewer-frame">
+          <img id="viewer-image" src="assets/screenshots/viewfinder.jpg" alt="ProCam viewfinder showing a mountain ridge in fog" width="1440" height="654">
+          <button class="viewer-nav viewer-prev" id="viewer-prev" type="button" aria-label="Previous screenshot">&#8249;</button>
+          <button class="viewer-nav viewer-next" id="viewer-next" type="button" aria-label="Next screenshot">&#8250;</button>
+        </div>
+        <figcaption class="viewer-caption">
+          <span><strong id="viewer-title">Viewfinder</strong> <span id="viewer-text">Rec.709 auto look. Histogram and every readout live below the picture; the frame stays clean.</span></span>
+          <span class="viewer-counter" id="viewer-counter">01 / 10</span>
+        </figcaption>
+      </figure>
+
+      <div class="thumbs" id="thumbs" role="group" aria-label="Choose a screenshot">
+        <button type="button" aria-pressed="true" data-src="assets/screenshots/viewfinder.jpg" data-title="Viewfinder" data-text="Rec.709 auto look. Histogram and every readout live below the picture; the frame stays clean." data-alt="ProCam viewfinder showing a mountain ridge in fog"><img src="assets/screenshots/viewfinder.jpg" alt="" width="220" height="100" loading="lazy" decoding="async"><span>Viewfinder</span></button>
+        <button type="button" aria-pressed="false" data-src="assets/screenshots/recording.jpg" data-title="Recording" data-text="4K24 in progress. Timer, audio meter, Kelvin, EV, storage and battery stay visible while you shoot." data-alt="Recording at 4K24 with red timer and audio meter"><img src="assets/screenshots/recording.jpg" alt="" width="220" height="100" loading="lazy" decoding="async"><span>Recording</span></button>
+        <button type="button" aria-pressed="false" data-src="assets/screenshots/lenses.jpg" data-title="Lens picker" data-text="Every RAW-capable camera the phone exposes, listed by focal length — ultra-wide, wide, telephoto, front." data-alt="Lens picker listing Ultra Wide 16mm, Wide 24mm and Front 24mm"><img src="assets/screenshots/lenses.jpg" alt="" width="220" height="100" loading="lazy" decoding="async"><span>Lenses</span></button>
+        <button type="button" aria-pressed="false" data-src="assets/screenshots/focus.jpg" data-title="Tap to focus" data-text="Tap to focus and expose, iPhone-style. It resets when you move to a new scene; AE/AF lock is one tap away." data-alt="Tap to focus box and exposure indicator over a rocky landscape"><img src="assets/screenshots/focus.jpg" alt="" width="220" height="100" loading="lazy" decoding="async"><span>Focus</span></button>
+        <button type="button" aria-pressed="false" data-src="assets/screenshots/log.jpg" data-title="Log recording" data-text="Record flat log, monitor as Rec.709. The file stays log; only the live view is transformed." data-alt="Recording look set to Log with Show log as Rec.709 enabled"><img src="assets/screenshots/log.jpg" alt="" width="220" height="100" loading="lazy" decoding="async"><span>Log</span></button>
+        <button type="button" aria-pressed="false" data-src="assets/screenshots/log-profiles.jpg" data-title="Log profiles" data-text="14 profiles with their real gamuts, from ARRI LogC4 to HLG." data-alt="Log profile list with ARRI, Sony, Panasonic and Fujifilm profiles"><img src="assets/screenshots/log-profiles.jpg" alt="" width="220" height="100" loading="lazy" decoding="async"><span>Profiles</span></button>
+        <button type="button" aria-pressed="false" data-src="assets/screenshots/motion.jpg" data-title="Motion settings" data-text="Gyro stabilization with rolling-shutter correction, 180° shutter and 50/60 Hz anti-flicker." data-alt="Motion settings with stabilization, 180 degree shutter and anti-flicker"><img src="assets/screenshots/motion.jpg" alt="" width="220" height="100" loading="lazy" decoding="async"><span>Motion</span></button>
+        <button type="button" aria-pressed="false" data-src="assets/screenshots/format.jpg" data-title="Format" data-text="4K to 720p, six aspect ratios, 24/25/30 fps. Lower resolutions are downsampled from the full sensor." data-alt="Format settings: 4K, 16:9, 24 fps selected"><img src="assets/screenshots/format.jpg" alt="" width="220" height="100" loading="lazy" decoding="async"><span>Format</span></button>
+        <button type="button" aria-pressed="false" data-src="assets/screenshots/settings.jpg" data-title="Settings" data-text="Look, image and monitoring controls in one sheet. Dynamic tone mapping can be switched off for a flatter response." data-alt="Settings sheet with Rec.709 recording look and dynamic tone mapping on"><img src="assets/screenshots/settings.jpg" alt="" width="220" height="100" loading="lazy" decoding="async"><span>Settings</span></button>
+        <button type="button" aria-pressed="false" data-src="assets/screenshots/support.jpg" data-title="Support" data-text="Copy or share a diagnostic log from Settings → Support. It never contains your videos, photos or location." data-alt="Support section with Copy Diagnostic Log and Share Diagnostic Log"><img src="assets/screenshots/support.jpg" alt="" width="220" height="100" loading="lazy" decoding="async"><span>Support</span></button>
+      </div>
+    </section>
+
+    <!-- Specs -->
+    <section class="section container" id="specs">
+      <div class="section-head">
+        <p class="section-label"><span>05</span> Specs</p>
+        <h2>Formats, controls, gallery.</h2>
+      </div>
+      <dl class="spec-table">
+        <div>
+          <dt>Resolution</dt>
+          <dd>4K · 2.7K · 1080p · 720p — lower resolutions are downsampled from the full sensor, so older phones still shoot clean video.</dd>
+        </div>
+        <div>
+          <dt>Aspect ratio</dt>
+          <dd>16:9 · 17:9 · 2:1 · 2.39:1 · 4:3 · 1:1</dd>
+        </div>
+        <div>
+          <dt>Frame rate</dt>
+          <dd>24 · 25 · 30 fps, three bitrates. The app only offers what your phone can actually record.</dd>
+        </div>
+        <div>
+          <dt>Codecs</dt>
+          <dd>HEVC Main10 (10-bit) where the phone has an encoder, otherwise H.264 8-bit. AAC audio, stereo or mono.</dd>
+        </div>
+        <div>
+          <dt>Audio</dt>
+          <dd>Built-in, wired, USB or Bluetooth input, with input gain and a dual L/R meter while recording.</dd>
+        </div>
+        <div>
+          <dt>Gallery</dt>
+          <dd>In-app gallery for ProCam recordings — day sections, grid or list, sorting by newest, oldest or largest, a month rail, and an info panel with stream details. Apple Log clips can be previewed through a Rec.709 LUT in the player; the file itself is untouched. Clips from older VidUltra builds appear here too.</dd>
+        </div>
+        <div>
+          <dt>Long takes</dt>
+          <dd>Record with the screen off: a foreground service keeps the take running, with a notification to return or stop. Battery-saver mode and thermal-aware preview throttling keep long recordings stable.</dd>
+        </div>
+        <div>
+          <dt>Storage</dt>
+          <dd>Recordings go to <code>DCIM/ProCam</code>. Format changes restart only the camera, without leaving the app.</dd>
+        </div>
+      </dl>
+    </section>
+
+    <!-- Requirements & install -->
+    <section class="section container" id="requirements">
+      <div class="section-head">
+        <p class="section-label"><span>06</span> Requirements</p>
+        <h2>What your phone needs.</h2>
+      </div>
+      <div class="split">
+        <dl class="rows rows-flush">
+          <div>
+            <dt>Snapdragon 8 Gen 2 or newer</dt>
+            <dd>Every frame is developed from RAW on the GPU, which needs flagship-class graphics. On older or mid-range chips, recording drops well below the chosen frame rate.</dd>
+          </div>
+          <div>
+            <dt>Snapdragon only</dt>
+            <dd>MediaTek and Exynos phones are not supported — they have hardware limitations that make this pipeline impossible. ProCam will not work on them.</dd>
+          </div>
+          <div>
+            <dt>Android 13 or newer</dt>
+            <dd>With a camera that offers RAW capture to apps (Camera2 RAW capability). Lens availability varies by phone; ProCam lists what your phone actually exposes.</dd>
+          </div>
+        </dl>
+        <div class="install">
+          <h3>Install</h3>
+          <ol class="steps">
+            <li>
+              <span class="step-number">1</span>
+              <p>Download the APK from <a href="https://github.com/oskar26/procam/releases">GitHub Releases</a> and open it on your phone.</p>
+            </li>
+            <li>
+              <span class="step-number">2</span>
+              <p>Allow installation from your browser or file manager when asked.</p>
+            </li>
+            <li>
+              <span class="step-number">3</span>
+              <p>Open ProCam. It checks your phone at start and only offers the resolutions, frame rates and codecs it can record.</p>
+            </li>
+          </ol>
+          <a class="button button-primary" href="https://github.com/oskar26/procam/releases">Get the latest release</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Support -->
+    <section class="section container">
+      <div class="support-panel">
+        <div>
+          <h2>Found a problem?</h2>
+          <p>
+            Open <strong>Settings → Support → Copy Diagnostic Log</strong> (or Share) and paste it into an issue.
+            The log lists your phone model, Android version, camera and encoder setup, your settings, heat and
+            battery state, and the app&rsquo;s own messages. It never contains your videos, photos, location,
+            accounts or file names — and you can read the whole thing before you send it.
+          </p>
+        </div>
+        <div class="support-actions">
+          <a class="button button-primary" href="https://github.com/oskar26/procam/issues">Report an issue</a>
+          <a class="button button-ghost" href="https://github.com/oskar26/procam#reporting-a-problem">How diagnostics work</a>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <a class="brand" href="#top" aria-label="ProCam — back to top">
+          <img src="assets/icon.svg" alt="" width="28" height="28">
+          <span class="brand-name">ProCam</span>
+        </a>
+        <p>RAW video for Android. Every frame developed from the sensor on the GPU.</p>
+      </div>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="https://github.com/oskar26/procam">GitHub</a>
+        <a href="https://github.com/oskar26/procam/releases">Releases</a>
+        <a href="https://github.com/oskar26/procam/issues">Issues</a>
+        <a href="https://github.com/oskar26/procam/blob/main/README.md">Documentation</a>
+      </nav>
+      <p class="footer-meta">0.3.0-beta “Latitude” · GPL-3.0 · © Pixelgamer4k</p>
+    </div>
+  </footer>
+
+  <script src="script.js" defer></script>
+</body>
+</html>
