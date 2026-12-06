@@ -16,6 +16,7 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaMetadataRetriever;
@@ -35,6 +36,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
+import android.view.TouchDelegate;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -61,11 +63,11 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -108,6 +110,8 @@ public class GalleryActivity extends Activity {
     private final ArrayList<VideoItem> shown = new ArrayList<>();
     private final SimpleDateFormat dateFormat =
             new SimpleDateFormat("d MMM yyyy", Locale.ENGLISH);
+    private final SimpleDateFormat timeFormat =
+            new SimpleDateFormat("HH:mm:ss", Locale.ENGLISH);
 
     private final LruCache<String, Bitmap> thumbCache = new LruCache<String, Bitmap>(cacheSizeKb()) {
         @Override
@@ -908,7 +912,7 @@ public class GalleryActivity extends Activity {
                     GalleryStyle.CARD_3, 10f, 0, 0f));
             TextView label = new TextView(this);
             label.setText(sortLabel(value));
-            label.setTextColor(active ? GalleryStyle.YELLOW : GalleryStyle.WHITE);
+            label.setTextColor(GalleryStyle.WHITE);
             label.setTextSize(12f);
             label.setTypeface(GalleryStyle.SEMIBOLD);
             label.setLetterSpacing(0.06f);
@@ -1229,6 +1233,14 @@ public class GalleryActivity extends Activity {
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sheetCard.getLayoutParams();
             if (lp != null) {
                 lp.width = sheetWidth(sheetIsBottom);
+                if (lp.height > 0) {
+                    // Keep the fixed-height sheet proportional to the current window. Do not
+                    // subtract the top inset here: the card is anchored above the bottom inset
+                    // and the extra height is what keeps the last metadata rows visible.
+                    int free = getResources().getDisplayMetrics().heightPixels;
+                    lp.height = Math.max(GalleryStyle.dp(this, 260),
+                            Math.round(free * 0.82f));
+                }
                 if (sheetIsBottom) lp.bottomMargin = GalleryStyle.dp(this, 12) + insetBottom;
                 sheetCard.setLayoutParams(lp);
             }
@@ -1453,9 +1465,6 @@ public class GalleryActivity extends Activity {
                         || name.startsWith("VU_") || name.startsWith("VidUltra");
                 if (!ours) continue;
 
-                String key = volume + ":" + id;
-                if (!seen.add(key)) continue;
-
                 Uri uri = ContentUris.withAppendedId(collection, id);
                 if (result.probes < MAX_READABILITY_PROBES) {
                     result.probes++;
@@ -1469,6 +1478,10 @@ public class GalleryActivity extends Activity {
                         ? cursor.getLong(addedCol) : 0;
                 long modified = modifiedCol >= 0 && !cursor.isNull(modifiedCol)
                         ? cursor.getLong(modifiedCol) : 0;
+                // The aggregate EXTERNAL volume and a per-volume URI can return the same file with
+                // different volume names/ids. Deduplicate by the file identity, not by the URI.
+                String key = name + "|" + size + "|" + modified + "|" + rel;
+                if (!seen.add(key)) continue;
                 long epoch = added > 0 ? added * 1000L : (modified > 0 ? modified * 1000L : 0);
                 String mime = mimeCol >= 0 && !cursor.isNull(mimeCol)
                         ? cursor.getString(mimeCol) : "video/mp4";
@@ -1585,7 +1598,7 @@ public class GalleryActivity extends Activity {
     // ------------------------------------------------------------------ grid adapter
 
     private final class GalleryAdapter extends BaseAdapter {
-        private final IdentityHashMap<View, Boolean> views = new IdentityHashMap<>();
+        private final WeakHashMap<View, Boolean> views = new WeakHashMap<>();
 
         @Override
         public int getCount() {
@@ -1658,6 +1671,18 @@ public class GalleryActivity extends Activity {
             return headerView;
         }
 
+        private void expandHitTarget(View parent, View child, int minDp) {
+            parent.post(() -> {
+                Rect r = new Rect();
+                child.getHitRect(r);
+                int min = GalleryStyle.dp(GalleryActivity.this, minDp);
+                int dx = Math.max(0, (min - r.width()) / 2);
+                int dy = Math.max(0, (min - r.height()) / 2);
+                r.inset(-dx, -dy);
+                parent.setTouchDelegate(new TouchDelegate(r, child));
+            });
+        }
+
         private View gridRow(GalleryRow row) {
             LinearLayout line = new LinearLayout(GalleryActivity.this);
             line.setOrientation(LinearLayout.HORIZONTAL);
@@ -1680,6 +1705,7 @@ public class GalleryActivity extends Activity {
                 ilp.topMargin = GalleryStyle.dp(GalleryActivity.this, 6);
                 ilp.rightMargin = GalleryStyle.dp(GalleryActivity.this, 6);
                 cell.addView(info, ilp);
+                expandHitTarget(cell, info, 48);
                 info.setOnClickListener(v -> {
                     v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                     showInfo(item);
@@ -1711,11 +1737,12 @@ public class GalleryActivity extends Activity {
         private View listRow(VideoItem item) {
             GalleryListRow row = new GalleryListRow(GalleryActivity.this);
             String format = formatOf(item);
-            row.setItem(titleOf(item), durationLabel(item.durationMs) + " \u00B7 "
+            row.setItem(shortTitleOf(item), durationLabel(item.durationMs) + " \u00B7 "
                             + sizeLabel(item.sizeBytes),
                     format + " \u00B7 " + dateLabel(item.epochMs), durationLabel(item.durationMs),
                     titleOf(item), () -> showInfo(item));
             bindThumb(row.thumbnail(), item);
+            expandHitTarget(row, row.infoButton(), 48);
             row.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 openPlayer(item, 0, true);
@@ -1736,7 +1763,16 @@ public class GalleryActivity extends Activity {
             String description = titleOf(item) + (date.isEmpty() ? "" : ", " + date)
                     + (duration.isEmpty() ? "" : ", " + duration);
             if (target instanceof GalleryThumbView) {
-                ((GalleryThumbView) target).setItem(titleOf(item), date, duration, description);
+                // Inside a day section the header already carries the date. In size order
+                // there are no sections, so each card keeps its date. The subtitle is the
+                // file size: it fills the line and is the value LARGEST sorts by.
+                String size = sizeLabel(item.sizeBytes);
+                String cardSubtitle = size;
+                if (sortMode == SORT_LARGEST && !date.isEmpty()) {
+                    cardSubtitle = size.isEmpty() ? date : size + " \u00B7 " + date;
+                }
+                ((GalleryThumbView) target).setItem(shortTitleOf(item), cardSubtitle, duration,
+                        description);
             } else if (target instanceof GalleryMiniThumb) {
                 ((GalleryMiniThumb) target).setItem(duration);
             }
@@ -1753,6 +1789,7 @@ public class GalleryActivity extends Activity {
             for (View v : views.keySet()) {
                 if (v instanceof GalleryThumbView) ((GalleryThumbView) v).release();
                 else if (v instanceof GalleryListRow) ((GalleryListRow) v).thumbnail().release();
+                else if (v instanceof GalleryMiniThumb) ((GalleryMiniThumb) v).release();
             }
             views.clear();
         }
@@ -1886,6 +1923,14 @@ public class GalleryActivity extends Activity {
         return base.isEmpty() ? "Untitled recording" : base;
     }
 
+    /** A take is distinguished by its time of day; the raw filename belongs in Info. */
+    private String shortTitleOf(VideoItem item) {
+        if (item.epochMs > 0 && item.name != null && item.name.startsWith("VU_")) {
+            return timeFormat.format(new Date(item.epochMs));
+        }
+        return titleOf(item);
+    }
+
     private String dateLabel(long epochMs) {
         return epochMs > 0 ? dateFormat.format(new Date(epochMs)) : "";
     }
@@ -1920,9 +1965,16 @@ public class GalleryActivity extends Activity {
         String name = (item.name + " " + item.relativePath).toLowerCase(Locale.ENGLISH);
         if (name.contains("applelog") || name.contains("apple_log")
                 || name.contains("apple log")) return "Apple Log";
-        if (name.contains("slog") || name.contains("vlog") || name.contains("logc")
-                || name.contains("_log")) return "Log";
-        return "Rec.709";
+        ColorSpaces.Profile best = null;
+        int bestLen = 0;
+        for (ColorSpaces.Profile profile : ColorSpaces.LOG_PROFILES) {
+            String tag = profile.fileTag.toLowerCase(Locale.ENGLISH);
+            if (tag.length() > bestLen && name.contains(tag)) {
+                best = profile;
+                bestLen = tag.length();
+            }
+        }
+        return best == null ? "Rec.709" : best.name;
     }
 
     private String dateTimeLabel(long epochMs) {
@@ -2000,6 +2052,18 @@ public class GalleryActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         fileLp.topMargin = GalleryStyle.dp(this, 4);
         headingText.addView(file, fileLp);
+
+        GalleryIconButton delete = new GalleryIconButton(this, GalleryIcons.TRASH,
+                0x33FF453A, 0xFFFF453A);
+        delete.setContentDescription("Delete recording");
+        delete.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            dismissSheet(false, () -> showDeleteConfirm(item));
+        });
+        LinearLayout.LayoutParams deleteLp = new LinearLayout.LayoutParams(
+                GalleryStyle.dp(this, 36), GalleryStyle.dp(this, 36));
+        deleteLp.setMarginStart(GalleryStyle.dp(this, 8));
+        heading.addView(delete, deleteLp);
 
         GalleryIconButton close = new GalleryIconButton(this, GalleryIcons.CLOSE,
                 GalleryStyle.CARD_2, GalleryStyle.WHITE);
@@ -2562,9 +2626,22 @@ public class GalleryActivity extends Activity {
 
         // Critical: a background on VideoView fills the hole its SurfaceView punches in the
         // window and the decoded frames stay invisible. Keep it null.
+        final GalleryChip[] lutChipRef = new GalleryChip[1];
         videoView = new LutVideoView(this);
         videoView.setBackground(null);
         videoView.setLutEnabled("Apple Log".equals(logProfileOf(item)));
+        videoView.setOnLutAvailabilityListener(available -> runOnUiThread(() -> {
+            GalleryChip chip = lutChipRef[0];
+            if (chip == null) return;
+            chip.setEnabled(available);
+            chip.setAlpha(available ? 1f : 0.4f);
+            if (!available && videoView != null && videoView.isLutEnabled()) {
+                videoView.setLutEnabled(false);
+                chip.setActive(false);
+                android.widget.Toast.makeText(this, "LUT preview unavailable for this clip",
+                        android.widget.Toast.LENGTH_SHORT).show();
+            }
+        }));
         playerStage.addView(videoView, match());
         videoView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r - l == or - ol && b - t == ob - ot) return;
@@ -2689,23 +2766,67 @@ public class GalleryActivity extends Activity {
                 GalleryStyle.dp(this, 48), GalleryStyle.dp(this, 48)));
 
         playerTitle = new TextView(this);
-        playerTitle.setText(titleOf(item));
+        playerTitle.setText(shortTitleOf(item));
         playerTitle.setTextColor(GalleryStyle.WHITE);
         playerTitle.setTextSize(15f);
         playerTitle.setTypeface(GalleryStyle.SEMIBOLD);
         playerTitle.setIncludeFontPadding(false);
         playerTitle.setSingleLine(true);
         playerTitle.setEllipsize(TextUtils.TruncateAt.END);
+        playerTitle.setContentDescription(titleOf(item));
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         titleLp.setMarginStart(GalleryStyle.dp(this, 8));
-        titleLp.setMarginEnd(GalleryStyle.dp(this, 14));
+        titleLp.setMarginEnd(GalleryStyle.dp(this, 6));
         playerTopBar.addView(playerTitle, titleLp);
+
+        GalleryIconButton playerShare = new GalleryIconButton(this, GalleryIcons.SHARE,
+                0xB3000000, GalleryStyle.WHITE);
+        playerShare.setContentDescription("Share recording");
+        playerShare.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            closePlayer();
+            shareVideo(item);
+        });
+        LinearLayout.LayoutParams playerShareLp = new LinearLayout.LayoutParams(
+                GalleryStyle.dp(this, 36), GalleryStyle.dp(this, 36));
+        playerShareLp.setMarginEnd(GalleryStyle.dp(this, 6));
+        playerTopBar.addView(playerShare, playerShareLp);
+
+        GalleryIconButton playerDelete = new GalleryIconButton(this, GalleryIcons.TRASH,
+                0xB3000000, 0xFFFF453A);
+        playerDelete.setContentDescription("Delete recording");
+        playerDelete.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            closePlayer();
+            showDeleteConfirm(item);
+        });
+        LinearLayout.LayoutParams playerDeleteLp = new LinearLayout.LayoutParams(
+                GalleryStyle.dp(this, 36), GalleryStyle.dp(this, 36));
+        playerDeleteLp.setMarginEnd(GalleryStyle.dp(this, 6));
+        playerTopBar.addView(playerDelete, playerDeleteLp);
+
+        GalleryIconButton playerInfo = new GalleryIconButton(this, GalleryIcons.INFO,
+                0xB3000000, GalleryStyle.WHITE);
+        playerInfo.setContentDescription("Recording info and actions");
+        playerInfo.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            closePlayer();
+            showInfo(item);
+        });
+        LinearLayout.LayoutParams playerInfoLp = new LinearLayout.LayoutParams(
+                GalleryStyle.dp(this, 36), GalleryStyle.dp(this, 36));
+        playerInfoLp.setMarginEnd(GalleryStyle.dp(this, 8));
+        playerTopBar.addView(playerInfo, playerInfoLp);
 
         if ("Apple Log".equals(logProfileOf(item))) {
             GalleryChip lutChip = new GalleryChip(this, "LUT");
             compactChip(lutChip);
-            lutChip.setActive(videoView.isLutEnabled());
+            lutChipRef[0] = lutChip;
+            boolean lutReady = videoView.isLutAvailable();
+            lutChip.setEnabled(lutReady);
+            lutChip.setAlpha(lutReady ? 1f : 0.4f);
+            lutChip.setActive(videoView.isLutEnabled() && lutReady);
             lutChip.setContentDescription("Toggle Apple Log to Rec.709 preview");
             lutChip.setOnClickListener(v -> {
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);

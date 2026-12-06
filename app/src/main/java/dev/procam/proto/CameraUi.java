@@ -8,17 +8,24 @@ import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.Choreographer;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeProvider;
 
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -202,6 +209,65 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private long lastFrameNs;
     private boolean animating;
 
+    /** Virtual controls so TalkBack can reach the drawn camera UI. */
+    private final AccessibilityNodeProvider a11yProvider = new AccessibilityNodeProvider() {
+        @Override
+        public AccessibilityNodeInfo createAccessibilityNodeInfo(int virtualViewId) {
+            if (virtualViewId == HOST_VIEW_ID) {
+                AccessibilityNodeInfo host = AccessibilityNodeInfo.obtain(CameraUi.this);
+                host.setSource(CameraUi.this);
+                host.setPackageName(getContext().getPackageName());
+                host.setClassName("dev.procam.proto.CameraUi");
+                host.setContentDescription("Camera controls");
+                host.setEnabled(true);
+                host.setFocusable(true);
+                host.setVisibleToUser(true);
+                host.setBoundsInParent(new Rect(0, 0,
+                        Math.max(1, getWidth()), Math.max(1, getHeight())));
+                int[] loc = new int[2];
+                getLocationOnScreen(loc);
+                host.setBoundsInScreen(new Rect(loc[0], loc[1],
+                        loc[0] + Math.max(1, getWidth()), loc[1] + Math.max(1, getHeight())));
+                for (int i = 0; i < a11yCount(); i++) {
+                    int id = a11yIdAt(i);
+                    if (a11yBounds(id) != null) host.addChild(CameraUi.this, id);
+                }
+                return host;
+            }
+            return a11yNode(virtualViewId);
+        }
+
+        @Override
+        public List<AccessibilityNodeInfo> findAccessibilityNodeInfosByText(String text, int virtualViewId) {
+            List<AccessibilityNodeInfo> out = new ArrayList<>();
+            if (text == null) return out;
+            String query = text.toLowerCase(Locale.US);
+            for (int i = 0; i < a11yCount(); i++) {
+                AccessibilityNodeInfo n = a11yNode(a11yIdAt(i));
+                if (n == null || n.getContentDescription() == null) continue;
+                if (n.getContentDescription().toString().toLowerCase(Locale.US).contains(query)) {
+                    out.add(n);
+                }
+            }
+            return out;
+        }
+
+        @Override
+        public boolean performAction(int virtualViewId, int action, Bundle arguments) {
+            if (action != AccessibilityNodeInfo.ACTION_CLICK) return false;
+            int b = a11yAction(virtualViewId);
+            if (b == Integer.MIN_VALUE) return false;
+            click(b);
+            sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_CLICKED);
+            return true;
+        }
+
+        @Override
+        public AccessibilityNodeInfo findFocus(int focus) {
+            return null;
+        }
+    };
+
     // Quick rail: the manual readouts in the bottom bar are direct controls. Values are
     // dragged horizontally; AE / AF / stab are one-tap toggles.
     private static final int Q_ISO = 0, Q_SHUTTER = 1, Q_WB = 2, Q_EV = 3, Q_FOCUS = 4,
@@ -282,7 +348,9 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     private final Runnable autoHide = new Runnable() {
         @Override
         public void run() {
-            if (pressed != -1 || zoomDragging || quickDragging || pinching || dragBias
+            // While a take is running the operator needs the readouts, histogram and audio
+            // meter more than a clean view. Keep the chrome awake for the whole recording.
+            if (recording || pressed != -1 || zoomDragging || quickDragging || pinching || dragBias
                     || proPanel != PANEL_NONE || cover.target > 0.5) {
                 postDelayed(this, 1200);
                 return;
@@ -309,6 +377,10 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
             B_SHUTTER = 5, B_GALLERY = 6, B_SETTINGS = 7, B_LOOK = 8, B_RES = 9, B_FPS = 10, B_LENS = 11,
             B_MINIMAL = 12,
             ZOOM_CHIP = 300, ZOOM_SLIDER = 400, MENU_ROW = 200, PICTURE = 100;
+    // Virtual accessibility ids. Real controls are drawn, so TalkBack needs a small
+    // virtual tree instead of the single opaque Canvas view.
+    private static final int A11Y_RECORD = 1, A11Y_GALLERY = 2, A11Y_SETTINGS = 3,
+            A11Y_LENS = 4, A11Y_LOOK = 5, A11Y_MINIMAL = 6, A11Y_TILE_BASE = 10;
 
     CameraUi(Context c, Callbacks cb) {
         super(c);
@@ -328,6 +400,22 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         label.setLetterSpacing(0.06f);
         label.setColor(GREY);
         chrome.snap(1);
+        setFocusable(true);
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+        setContentDescription("Camera controls");
+        setAccessibilityDelegate(new AccessibilityDelegate() {
+            @Override
+            public AccessibilityNodeProvider getAccessibilityNodeProvider(View host) {
+                return a11yProvider;
+            }
+
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(CameraUi.class.getName());
+                info.setContentDescription("Camera controls");
+            }
+        });
         setOnApplyWindowInsetsListener((v, ins) -> {
             android.graphics.Insets s = ins.getInsets(android.view.WindowInsets.Type.displayCutout()
                     | android.view.WindowInsets.Type.navigationBars());
@@ -547,8 +635,9 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                     || (proDragging && proPanel == Q_SHUTTER);
             boolean dragWb = (quickDragging && quickDrag == Q_WB) || (proDragging && proPanel == Q_WB);
             boolean dragEv = (quickDragging && quickDrag == Q_EV) || (proDragging && proPanel == Q_EV);
-            if (r.iso > 0 && !dragIso) manualIso = r.iso;
-            if (r.exposureNs > 0 && !dragShutter) manualShutterNs = r.exposureNs;
+            if (r.iso > 0 && !dragIso && !(manualExposureOn && manualIsoOn)) manualIso = r.iso;
+            if (r.exposureNs > 0 && !dragShutter
+                    && !(manualExposureOn && manualShutterOn)) manualShutterNs = r.exposureNs;
             if (r.cctK > 0 && !manualWbOn && !dragWb) manualKelvin = r.cctK;
             if (!dragEv && !dragBias) bias = r.evBias;
             audioLevel.to(Math.max(0, Math.min(1, (r.audioDb + 60) / 60)));
@@ -889,6 +978,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         super.onSizeChanged(w, h, ow, oh);
         reportPadding();
+        focusPx = focusPy = -1;   // the old tap was in the previous orientation's geometry
         if (minimalMode) {
             removeCallbacks(autoHide);
             chrome.to(0);
@@ -942,16 +1032,11 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         c.drawRect(pic.left, pic.bottom, pic.right, getHeight(), p);
 
         float ca = Math.max(0, Math.min(1, chrome.f()));
-        if (grid && ca > 0.003f) {
-            if (ca > 0.997f) {
-                drawGrid(c, pic);
-                drawLevel(c, pic);
-            } else {
-                int layer = c.saveLayerAlpha(0, 0, getWidth(), getHeight(), (int) (255 * ca));
-                drawGrid(c, pic);
-                drawLevel(c, pic);
-                c.restoreToCount(layer);
-            }
+        // Monitoring aids stay on screen after the controls fade: a grid or level that
+        // disappears four seconds into a take defeats the reason it was enabled.
+        if (grid && !minimalMode) {
+            drawGrid(c, pic);
+            drawLevel(c, pic);
         }
         drawCover(c, pic);
         roundCorners(c, pic);
@@ -965,6 +1050,11 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 drawChrome(c, pic);
                 c.restoreToCount(layer);
             }
+        }
+        // True instruments: they belong to the picture, not to the button chrome.
+        if (!minimalMode && cover.target < 0.5f) {
+            if (histOn && readout != null) drawHistogram(c, pic);
+            drawAudioMeter(c, pic);
         }
         drawZoomSlider(c, pic, ca);
         drawProPanel(c);
@@ -993,10 +1083,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         c.drawBitmap(monitorBitmap, null, pic, p);
     }
 
-    /** Everything that auto-hides: readouts, toggles, side / bottom controls, overlays. */
+    /** Everything that auto-hides: readouts, toggles, side / bottom controls. */
     private void drawChrome(Canvas c, RectF pic) {
-        if (histOn && readout != null) drawHistogram(c, pic);
-        drawAudioMeter(c, pic);
         drawReadoutBar(c, pic);
         drawTiles(c);
         drawRight(c);
@@ -1395,13 +1483,21 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 case T_TONE: Icons.sun(c, p, x, y, s); break;
                 default: drawPeakingIcon(c, p, x, y, s); break;
             }
+            c.restore();
+        }
+        // Portrait keeps its labels under the tiles. In landscape the rail is compact and the
+        // labels made the tiles look cramped, so the icon alone carries the control there.
+        if (!portrait()) return;
+        for (int i = 0; i < TILE_COUNT; i++) {
+            if (!tileShown(i)) continue;
+            float x = tileX(i), y = tileY(i), g = glow[i].f();
+            boolean disabled = i == T_STAB && recording;
             String tag = i == T_LOCK ? "AE/AF" : i == T_STAB ? "STAB" : i == T_NR ? "NR"
                     : i == T_TONE ? "TONE" : "PEAK";
             label.setTextSize(6.7f * dp);
             label.setTextAlign(Paint.Align.CENTER);
             label.setColor(disabled ? 0x55FFFFFF : SettingsSheet.blend(GREY, YELLOW, g));
             c.drawText(tag, x, y + half + 9 * dp, label);
-            c.restore();
         }
     }
 
@@ -1458,10 +1554,11 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         value.setAlpha(255);
         c.restore();
 
-        // look pill (tap: Rec.709 <-> log); an icon-sized label in portrait
+        // Quick look toggle. The full profile name lives in the top-left status cluster; this
+        // pill stays a short LOG/709 switch in both orientations so the profile is not repeated.
         boolean isLog = !look.equals("Rec.709");
         value.setTextSize((por ? 11 : 12.5f) * dp);
-        String lt = por ? (isLog ? "LOG" : "709") : look.toUpperCase(Locale.US);
+        String lt = isLog ? "LOG" : "709";
         float ly = lookY(), ls = press[B_LOOK].f();
         float lw = Math.min((por ? 54 : 100) * dp,
                 Math.max((por ? 44 : 64) * dp, value.measureText(lt) + 22 * dp));
@@ -2026,7 +2123,13 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         proPanelBounds();
         if (!proPanelRect.contains(x, y)) return -1;
         if (proModeRect.contains(x, y)) return PANEL_MODE;
-        if (proTrackRect.contains(x, y)) return PANEL_TRACK;
+        // The visible track is deliberately thin; the finger is not. Give it a generous
+        // vertical target so a drag does not have to land on eight pixels.
+        float slop = 16 * dp;
+        if (x >= proTrackRect.left - slop && x <= proTrackRect.right + slop
+                && y >= proTrackRect.top - slop && y <= proTrackRect.bottom + slop) {
+            return PANEL_TRACK;
+        }
         return PANEL_BODY;
     }
 
@@ -2415,13 +2518,11 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
 
     private int hit(float x, float y) {
         updatePictureRect();
-        if (chromeHidden()) {
-            // Minimal state: record, lens / zoom indicator and the persistent zoom pill stay
-            // live. The picture still focuses (and pinches) on the first tap.
-            if (minimalMode) {
-                if (minimalLensBounds().contains(x, y)) return B_LENS;
-                if (near(x, y, shutterX(), shutterY(), shutterRing() + 12 * dp)) return B_SHUTTER;
-            }
+        if (chromeHidden() && minimalMode) {
+            // Minimal state: only the record button, lens / zoom indicator and zoom pill are
+            // live. Every other control is intentionally invisible in this mode.
+            if (minimalLensBounds().contains(x, y)) return B_LENS;
+            if (near(x, y, shutterX(), shutterY(), shutterRing() + 12 * dp)) return B_SHUTTER;
             if (statusBounds.contains(x, y)) return -4;
             int z = zoomHit(x, y, picRect);
             if (z >= 0) return z;
@@ -2440,8 +2541,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         if (lookBounds.contains(x, y)) return B_LOOK;
         if (recBounds.contains(x, y)) return -4;      // elapsed time is not a focus target
 
-        // In portrait the record ring sits just above the rail; its bottom slop wins there.
-        if (portrait() && near(x, y, shutterX(), shutterY(), shutterRing() + 8 * dp)) return B_SHUTTER;
+        // The record ring sits just above the rail. Its hit test runs after the quick rail so a
+        // tap at the top edge of a chip opens the chip, not the shutter.
         // The settings button shares the bottom-right corner with the lower end of the zoom
         // rail; the button must win the tap there.
         if (near(x, y, settingsX(), settingsY(), (portrait() ? 28 : 32) * dp)) return B_SETTINGS;
@@ -2453,7 +2554,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         if (z >= 0) return z;
 
         boolean por = portrait();
-        if (lenses.size() > 1
+        if ((lenses.size() > 1 || zoomPresets.length > 1)
                 && Math.abs(x - lensButtonX()) < (por ? 34 : 52) * dp
                 && Math.abs(y - lensY()) < (por ? 22 : 20) * dp) return B_LENS;
         float tr = (por ? 23 : 32) * dp;
@@ -2536,24 +2637,6 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 boolean hidden = chromeHidden();
                 pressedFromHidden = hidden;
                 pressed = hit(x, y);
-                if (hidden) {
-                    zoomDragging = false;
-                    if (pressed == B_SHUTTER) shutterPress.to(0.9);
-                    else if (pressed >= 0 && pressed < press.length) press[pressed].to(0.88);
-                    if (pressed == ZOOM_SLIDER) {
-                        layoutZoomTrack();
-                        zoomDragging = true;
-                        zoomThumb.snap(1.5);
-                        zoomFromX(y, true);
-                    } else if (pressed == PICTURE) {
-                        biasAtDown = bias;
-                        postDelayed(longPress, 500);
-                    }
-                    if (pressed == -2 || pressed == -1) pressed = -1;
-                    showControls();
-                    kick();
-                    return true;
-                }
                 if (pressed >= QUICK_BASE && pressed < QUICK_BASE + QUICK_COUNT) {
                     beginQuick(pressed - QUICK_BASE, x, y);
                 }
@@ -2565,7 +2648,7 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                 }
                 if (pressed == B_SHUTTER) shutterPress.to(0.9);
                 else if (pressed >= 0 && pressed < press.length) press[pressed].to(0.88);
-                if (pressed == PICTURE) {
+                if (pressed == PICTURE && !hidden) {
                     biasAtDown = bias;
                     postDelayed(longPress, 500);
                 }
@@ -2639,7 +2722,8 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                     zoomFromX(y, false);
                     return true;
                 }
-                if (pressed == PICTURE && focusPx >= 0 && focusAlpha.f() > 0.05f
+                if (pressed == PICTURE && !pressedFromHidden && focusPx >= 0
+                        && focusAlpha.f() > 0.05f
                         && Math.abs(y - downY) > 10 * dp && Math.abs(y - downY) > Math.abs(x - downX)) {
                     removeCallbacks(longPress);
                     dragBias = true;
@@ -2681,20 +2765,9 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
                     return true;
                 }
                 showControls();
-                if (fromHidden) {
-                    // The first tap wakes the chrome, but the essentials act immediately.
-                    if (b == B_SHUTTER
-                            && near(x, y, shutterX(), shutterY(), shutterRing() + 12 * dp)) {
-                        click(B_SHUTTER);
-                    } else if (b == B_LENS && lenses.size() > 1
-                            && minimalLensBounds().contains(x, y)) {
-                        click(B_LENS);
-                    } else if (b >= ZOOM_CHIP) {
-                        if (hit(x, y) == b) click(b);
-                    } else if (b == PICTURE) {
-                        if (!dragBias && !longFired) focusTap(x, y, false);
-                        dragBias = false;
-                    }
+                if (fromHidden && b == PICTURE) {
+                    // Waking the chrome must never refocus or re-expose the shot.
+                    dragBias = false;
                     return true;
                 }
                 if (b == PICTURE) {
@@ -2960,8 +3033,143 @@ final class CameraUi extends View implements Choreographer.FrameCallback {
         kick();
     }
 
+    // ------------------------------------------------------------------ accessibility
+
+    @Override
+    public AccessibilityNodeProvider getAccessibilityNodeProvider() {
+        return a11yProvider;
+    }
+
+    private int a11yCount() {
+        return 6 + TILE_COUNT;
+    }
+
+    private int a11yIdAt(int index) {
+        return index < 6 ? index + 1 : A11Y_TILE_BASE + index - 6;
+    }
+
+    private int a11yAction(int id) {
+        switch (id) {
+            case A11Y_RECORD: return B_SHUTTER;
+            case A11Y_GALLERY: return B_GALLERY;
+            case A11Y_SETTINGS: return B_SETTINGS;
+            case A11Y_LENS: return B_LENS;
+            case A11Y_LOOK: return B_LOOK;
+            case A11Y_MINIMAL: return B_MINIMAL;
+            default:
+                int tile = id - A11Y_TILE_BASE;
+                return tile >= 0 && tile < TILE_COUNT ? tile : Integer.MIN_VALUE;
+        }
+    }
+
+    private AccessibilityNodeInfo a11yNode(int id) {
+        String label;
+        boolean toggle = false, checked = false;
+        switch (id) {
+            case A11Y_RECORD:
+                label = recording ? "Stop recording" : "Start recording";
+                break;
+            case A11Y_GALLERY:
+                label = "Open gallery";
+                break;
+            case A11Y_SETTINGS:
+                label = recording ? "Camera settings, stop recording to change" : "Camera settings";
+                break;
+            case A11Y_LENS:
+                label = "Lens and zoom";
+                break;
+            case A11Y_LOOK:
+                label = "Log look " + look;
+                break;
+            case A11Y_MINIMAL:
+                label = minimalMode ? "Exit minimal mode" : "Minimal mode";
+                break;
+            default:
+                int tile = id - A11Y_TILE_BASE;
+                if (tile < 0 || tile >= TILE_COUNT || !tileShown(tile)) return null;
+                toggle = true;
+                switch (tile) {
+                    case T_LOCK: label = "AE/AF lock"; checked = locked; break;
+                    case T_STAB: label = "Stabilization"; checked = stab; break;
+                    case T_NR: label = "Noise reduction"; checked = nr; break;
+                    case T_PEAK: label = "Focus peaking"; checked = peakingOn; break;
+                    default: label = "Tone mapping"; checked = tone; break;
+                }
+                label += checked ? ", on" : ", off";
+                break;
+        }
+        RectF bounds = a11yBounds(id);
+        if (bounds == null) return null;
+        Rect parent = new Rect(Math.max(0, Math.round(bounds.left)), Math.max(0, Math.round(bounds.top)),
+                Math.min(getWidth(), Math.round(bounds.right)), Math.min(getHeight(), Math.round(bounds.bottom)));
+        if (parent.width() <= 0 || parent.height() <= 0) return null;
+        AccessibilityNodeInfo n = AccessibilityNodeInfo.obtain(this, id);
+        n.setSource(this, id);
+        n.setParent(this);
+        n.setPackageName(getContext().getPackageName());
+        n.setClassName(toggle ? "android.widget.ToggleButton" : "android.widget.Button");
+        n.setContentDescription(label);
+        n.setEnabled(true);
+        n.setClickable(true);
+        n.setFocusable(true);
+        n.setVisibleToUser(true);
+        n.setBoundsInParent(parent);
+        int[] loc = new int[2];
+        getLocationOnScreen(loc);
+        Rect screen = new Rect(parent);
+        screen.offset(loc[0], loc[1]);
+        n.setBoundsInScreen(screen);
+        n.addAction(AccessibilityNodeInfo.ACTION_CLICK);
+        if (toggle) {
+            n.setCheckable(true);
+            n.setChecked(checked);
+        }
+        return n;
+    }
+
+    private RectF a11yBounds(int id) {
+        switch (id) {
+            case A11Y_RECORD: {
+                float r = shutterRing() + 12 * dp;
+                return new RectF(shutterX() - r, shutterY() - r, shutterX() + r, shutterY() + r);
+            }
+            case A11Y_GALLERY: {
+                float r = 28 * dp;
+                return new RectF(galleryX() - r, galleryY() - r, galleryX() + r, galleryY() + r);
+            }
+            case A11Y_SETTINGS: {
+                float r = 32 * dp;
+                return new RectF(settingsX() - r, settingsY() - r, settingsX() + r, settingsY() + r);
+            }
+            case A11Y_LENS:
+                return new RectF(lensButtonX() - 34 * dp, lensY() - 22 * dp,
+                        lensButtonX() + 34 * dp, lensY() + 22 * dp);
+            case A11Y_LOOK:
+                return new RectF(lookX() - 30 * dp, lookY() - 22 * dp,
+                        lookX() + 30 * dp, lookY() + 22 * dp);
+            case A11Y_MINIMAL:
+                return statusToggleBounds.width() > 0 ? new RectF(statusToggleBounds) : null;
+            default: {
+                int tile = id - A11Y_TILE_BASE;
+                if (tile < 0 || tile >= TILE_COUNT) return null;
+                float r = tileHalf();
+                return new RectF(tileX(tile) - r, tileY(tile) - r,
+                        tileX(tile) + r, tileY(tile) + r);
+            }
+        }
+    }
+
     private void click(int b) {
         if (isSwitching() && b != B_GALLERY && b != B_MINIMAL && b != B_SETTINGS) return;   // camera restarting
+        if (recording && b == B_GALLERY) {
+            showHud("Stop recording to open the gallery");
+            return;
+        }
+        if (recording && (b == B_SETTINGS || b == B_LOOK || b == B_RES || b == B_FPS
+                || b == B_LENS || b == T_STAB)) {
+            showHud("Stop recording to change this");
+            return;
+        }
         if (b >= ZOOM_CHIP && b < QUICK_BASE) {
             showControls();
             int k = b - ZOOM_CHIP;

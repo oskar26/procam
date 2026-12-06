@@ -40,6 +40,7 @@ public class MainActivity extends Activity {
     private Settings settings;
     private boolean switching;            // a camera restart is under way (UI shows the spinner)
     private boolean permitted;
+    private boolean permissionDialogShown;
     private SurfaceView view;
     private android.view.Surface surface;
     private int surfaceW, surfaceH, padL, padR, padB;
@@ -80,8 +81,11 @@ public class MainActivity extends Activity {
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(0xFF000000);
-        view = new SurfaceView(this);
-        root.addView(view);
+        view = newPreviewView();
+        // Keep the preview surface explicitly MATCH_PARENT: a default LayoutParams can keep the
+        // pre-rotation bounds on some devices when the activity handles the configuration change.
+        root.addView(view, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         ui = new CameraUi(this, uiCallbacks);
         root.addView(ui);
         sheet = new SettingsSheet(this, settings, sheetListener);
@@ -112,25 +116,6 @@ public class MainActivity extends Activity {
         engine.setListener(engineListener);
         applyMonitoringToEngine();
         view.getHolder().setFormat(Engine.eightBit ? PixelFormat.RGBA_8888 : PixelFormat.RGBA_1010102);
-        view.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override
-            public void surfaceCreated(SurfaceHolder h) {
-            }
-
-            @Override
-            public void surfaceChanged(SurfaceHolder h, int format, int w, int hgt) {
-                surface = h.getSurface();
-                surfaceW = w;
-                surfaceH = hgt;
-                if (engine != null) engine.setPreviewSurface(surface, w, hgt);
-            }
-
-            @Override
-            public void surfaceDestroyed(SurfaceHolder h) {
-                surface = null;
-                if (engine != null) engine.setPreviewSurface(null, 0, 0);
-            }
-        });
         IntentFilter filter = new IntentFilter(ACTION_RECORD);
         filter.addAction(ACTION_VIEW);
         filter.addAction(ACTION_MATRIX);
@@ -347,8 +332,65 @@ public class MainActivity extends Activity {
         }
         if (engine != null && !engine.isRecording()) {
             ui.setSwitching("Rotating camera");
-            restartPipeline();
+            // Detach the old engine before the new SurfaceView reports its surface. Otherwise the
+            // old and new engine race for the same BufferQueue, and EGL fails with
+            // "already connected to another API", leaving a black preview.
+            Engine old = engine;
+            engine = null;
+            replacePreviewView();
+            restartPipeline(old);
         }
+    }
+
+    /**
+     * A SurfaceView that keeps a stale SurfaceControl after a configuration change is common on
+     * some MIUI builds: the view reports the new bounds, but its buffer layer stays at the old
+     * portrait size. Replacing the view on rotation gives it a fresh SurfaceControl and avoids
+     * the portrait strip in landscape.
+     */
+    private SurfaceView newPreviewView() {
+        SurfaceView v = new SurfaceView(this);
+        v.setLayoutParams(new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        v.getHolder().setFormat(Engine.eightBit ? PixelFormat.RGBA_8888 : PixelFormat.RGBA_1010102);
+        v.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder h) {
+            }
+
+            @Override
+            public void surfaceChanged(SurfaceHolder h, int format, int w, int hgt) {
+                if (view != v) return;   // an old view being torn down must not clear the new surface
+                surface = h.getSurface();
+                surfaceW = w;
+                surfaceH = hgt;
+                Log.i("PROCAM", "surfaceChanged " + w + "x" + hgt
+                        + " view " + v.getWidth() + "x" + v.getHeight());
+                if (engine != null) engine.setPreviewSurface(surface, w, hgt);
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder h) {
+                if (view != v) return;
+                surface = null;
+                if (engine != null) engine.setPreviewSurface(null, 0, 0);
+            }
+        });
+        return v;
+    }
+
+    private void replacePreviewView() {
+        if (view == null || !(view.getParent() instanceof FrameLayout)) return;
+        FrameLayout parent = (FrameLayout) view.getParent();
+        SurfaceView old = view;
+        parent.removeView(old);
+        surface = null;
+        surfaceW = surfaceH = 0;
+        view = newPreviewView();
+        parent.addView(view, 0, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        view.requestLayout();
+        Log.i("PROCAM", "preview view recreated");
     }
 
     private void hideSystemBars() {
@@ -582,11 +624,15 @@ public class MainActivity extends Activity {
      * the old camera pipeline is released (off the UI thread) and a new one is brought up.
      */
     private void restartPipeline() {
-        if (switching || engine == null || engine.isRecording()) return;
+        restartPipeline(engine);
+    }
+
+    private void restartPipeline(Engine old) {
+        if (switching || old == null || old.isRecording()) return;
         settings.save();
         switching = true;
         ui.setSwitching(formatLabel());
-        Engine old = engine;
+        engine = null;   // no old callback may claim the new surface during the handover
         lifecycle.execute(() -> {
             old.release(2500);
             runOnUiThread(this::startEngine);
@@ -604,6 +650,13 @@ public class MainActivity extends Activity {
             engine.setPreviewPadding(padL, padR, padB);
             int fmt = Engine.eightBit ? PixelFormat.RGBA_8888 : PixelFormat.RGBA_1010102;
             view.getHolder().setFormat(fmt);   // a format change re-delivers surfaceChanged
+            // The surface callback can arrive after the pipeline restart on some devices, so
+            // never reuse a size captured before the rotation. The view already has the new
+            // bounds at this point; fall back to the callback values only if it does not.
+            if (view.getWidth() > 0 && view.getHeight() > 0) {
+                surfaceW = view.getWidth();
+                surfaceH = view.getHeight();
+            }
             if (surface != null) engine.setPreviewSurface(surface, surfaceW, surfaceH);
             if (permitted) openCamera(engine);
         } catch (Throwable t) {
@@ -794,7 +847,8 @@ public class MainActivity extends Activity {
         @Override
         public void onWhiteBalanceAuto(boolean auto) {
             settings.syncLegacyControls();
-            settings.manualWb = !auto;
+            if (auto) settings.setAutoWhiteBalance();
+            else settings.manualWb = true;
             settings.save();
             if (engine != null) engine.setManualWhiteBalanceEnabled(!auto);
             reflectSettingsInUi();
@@ -1010,10 +1064,40 @@ public class MainActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
-        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            permitted = true;
-            openCamera(engine);
+        if (code != 1) return;
+        boolean cam = checkSelfPermission(Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+        if (!cam) {
+            showCameraPermissionDialog();
+            return;
         }
+        permitted = true;
+        openCamera(engine);
+        if (!mic) {
+            ui.showHud("Recording without sound · allow Microphone in Settings");
+        }
+    }
+
+    /** Camera denial must not leave a black viewfinder that looks usable. */
+    private void showCameraPermissionDialog() {
+        if (isFinishing() || isDestroyed() || permissionDialogShown) return;
+        permissionDialogShown = true;
+        ui.setSwitching(null);
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Camera access needed")
+                .setMessage("ProCam needs the camera to show a preview and record.")
+                .setPositiveButton("Open settings", (d, w) -> {
+                    android.content.Intent i = new android.content.Intent(
+                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:" + getPackageName()));
+                    startActivity(i);
+                })
+                .setNegativeButton("Close app", (d, w) -> finish())
+                .create();
+        dialog.setOnDismissListener(d -> permissionDialogShown = false);
+        dialog.show();
     }
 
     private void openCamera(Engine engine) {
@@ -1100,6 +1184,13 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // Returning from system settings after granting camera access: pick it up without
+        // requiring a restart.
+        if (!permitted && checkSelfPermission(Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED) {
+            permitted = true;
+            if (engine != null) openCamera(engine);
+        }
         android.hardware.SensorManager sm = getSystemService(android.hardware.SensorManager.class);
         android.hardware.Sensor g = sm == null ? null : sm.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY);
         if (g != null) sm.registerListener(level, g, android.hardware.SensorManager.SENSOR_DELAY_UI);

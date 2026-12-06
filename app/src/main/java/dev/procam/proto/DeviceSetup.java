@@ -255,6 +255,7 @@ final class DeviceSetup {
         Log.i(TAG, "DeviceSetup: camera=" + s.cameraId + " raw=" + fmtName(s.rawFormat) + " " + s.rawSize
                 + " isp=" + s.ispSize + " fps=" + s.fps + " out=" + s.outW + "x" + s.outH
                 + " crop=" + s.cropW + "x" + s.cropH + "@" + s.cropX + "," + s.cropY + " step=" + s.step
+                + " rotation=" + s.rotation
                 + " flip180=" + s.flip180 + " encoder=" + s.encoderName + (s.tenBit ? " 10-bit" : " 8-bit")
                 + " bitrate=" + s.bitrate
                 + " mode=" + s.bitrateMode);

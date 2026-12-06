@@ -304,6 +304,13 @@ final class Settings {
         wbTint = clampTint(tint);
     }
 
+    /** Return to AWB and clear any fixed preset / manual WB state. */
+    void setAutoWhiteBalance() {
+        wb = 0;
+        seenWb = 0;
+        manualWb = false;
+    }
+
     static int clampKelvin(int kelvin) {
         return Math.max(2000, Math.min(10000, kelvin));
     }

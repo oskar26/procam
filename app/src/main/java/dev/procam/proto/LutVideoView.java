@@ -419,6 +419,11 @@ public class LutVideoView extends GLSurfaceView {
         }
     }
 
+    /** True once the LUT shader/asset is known to be usable. */
+    public boolean isLutAvailable() {
+        return lutAvailabilityKnown && lutAvailable;
+    }
+
     /** Optional callback so a UI can hide or disable its LUT toggle if the shader/asset fails. */
     public interface OnLutAvailabilityListener {
         void onLutAvailability(boolean available);

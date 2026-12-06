@@ -2,6 +2,7 @@ package dev.procam.proto;
 
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Insets;
 import android.graphics.Paint;
@@ -17,6 +18,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -121,7 +124,8 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
         panel.addView(header);
 
         scroll = new ScrollView(c);
-        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setVerticalScrollBarEnabled(true);
+        scroll.setScrollbarFadingEnabled(false);
         scroll.setOverScrollMode(OVER_SCROLL_IF_CONTENT_SCROLLS);
         scroll.setClipToPadding(false);
         body = new LinearLayout(c);
@@ -130,7 +134,7 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
         scroll.addView(body, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         panel.addView(scroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         addView(panel);
         setVisibility(GONE);
         rebuild(true);
@@ -158,8 +162,34 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
         tabs.setSelected(0, false);
         rebuild(true);
 
-        int w = getWidth() == 0 ? getResources().getDisplayMetrics().widthPixels : getWidth();
-        int h = getHeight() == 0 ? getResources().getDisplayMetrics().heightPixels : getHeight();
+        open = true;
+        layoutPanel(insetRight);
+        panel.setTranslationY(panel.maxH + i(40));
+        setVisibility(VISIBLE);
+        slide.to(0);
+        kick();
+        scroll.post(() -> scroll.scrollTo(0, 0));
+    }
+
+    /** Recompute the sheet after a rotation or inset change. One stable height, all tabs. */
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        if (open) {
+            panel.setTranslationY(0);
+            layoutPanel(lastInsetRight);
+        }
+    }
+
+    private int lastInsetRight;
+
+    private void layoutPanel(int insetRight) {
+        lastInsetRight = insetRight;
+        // Use the display's current metrics, not this view's last measured bounds. Settings is
+        // GONE until opened; after a rotation it can still carry the previous orientation's
+        // height, which would place the sheet above the screen.
+        int w = getResources().getDisplayMetrics().widthPixels;
+        int h = getResources().getDisplayMetrics().heightPixels;
         int l = 0, r = insetRight, t = 0, b = 0;
         WindowInsets wi = getRootWindowInsets();
         if (wi != null) {
@@ -172,21 +202,23 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
 
         int availW = Math.max(i(260), w - l - r);
         int freeH = h - t - b - i(16);
-        int pw = Math.min(i(600), availW - i(24));
-        // A landscape phone gets a tall, portrait-like column instead of a wide, short sheet.
-        if (w > h) pw = Math.max(i(280), Math.min(pw, Math.round(freeH * 0.92f)));
+        boolean landscape = w > h;
+        int pw;
+        if (landscape) {
+            // A deliberate side sheet instead of a narrow full-height column.
+            pw = Math.max(i(280), Math.min(i(440), availW - i(24)));
+        } else {
+            pw = Math.min(i(600), availW - i(24));
+        }
+        // The content scrolls inside this box. Fixing the height keeps the tab row still
+        // and guarantees that the bottom edge stays on screen in landscape.
         panel.maxH = Math.max(i(220), Math.min(freeH, Math.round(h * 0.88f)));
-        LayoutParams lp = new LayoutParams(pw, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.START);
-        lp.leftMargin = l + Math.max(0, (availW - pw) / 2);
+        LayoutParams lp = new LayoutParams(pw, panel.maxH,
+                landscape ? (Gravity.BOTTOM | Gravity.END) : (Gravity.BOTTOM | Gravity.START));
+        if (landscape) lp.rightMargin = r + i(12);
+        else lp.leftMargin = l + Math.max(0, (availW - pw) / 2);
         lp.bottomMargin = b + i(8);
         panel.setLayoutParams(lp);
-        panel.setTranslationY(panel.maxH + i(40));
-        setVisibility(VISIBLE);
-        open = true;
-        slide.to(0);
-        kick();
-        scroll.post(() -> scroll.scrollTo(0, 0));
     }
 
     void close() {
@@ -256,8 +288,12 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
     private void buildCamera() {
         section("FORMAT");
         LinearLayout fmt = group();
-        fmt.addView(new FormatPreview(getContext()),
-                new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, i(84)));
+        // The preview is a portrait affordance. In a short landscape side sheet it would take
+        // a quarter of the height and push the actual format rows below the fold.
+        if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT) {
+            fmt.addView(new FormatPreview(getContext()),
+                    new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, i(84)));
+        }
 
         String[] resSubs = new String[Settings.RES_NAMES.length];
         for (int k = 0; k < resSubs.length; k++) {
@@ -515,7 +551,14 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
     private void formatFootnote() {
         int[] sz = caps != null ? new int[]{caps.outW, caps.outH} : st.size();
         int fps = caps != null ? caps.fps : st.fpsValue();
-        String codec = caps == null ? "" : (caps.tenBit ? "  ·  HEVC 10-bit" : "  ·  H.264 8-bit");
+        String codec;
+        if (st.codec == 2) {
+            codec = "  ·  H.264 8-bit";
+        } else if (st.codec == 1) {
+            codec = "  ·  HEVC 10-bit";
+        } else {
+            codec = caps == null ? "" : (caps.tenBit ? "  ·  HEVC 10-bit" : "  ·  H.264 8-bit");
+        }
         footnote((recording ? "Stop recording to change the format. " : "Format changes restart the camera. ")
                 + "Output " + sz[0] + " × " + sz[1] + " at " + fps + " fps" + codec + ".");
     }
@@ -700,6 +743,7 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
 
         IosSwitch sw = new IosSwitch(getContext(), value, v -> ch.on(v));
         sw.setEnabled(enabled);
+        sw.setA11yLabel(label + (sub == null ? "" : ". " + sub));
         LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(i(49), i(30));
         swLp.leftMargin = i(12);
         row.addView(sw, swLp);
@@ -905,20 +949,34 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
         private final BoolChange ch;
         private boolean on, anim;
         private long last;
+        private String a11yLabel = "Switch";
 
         IosSwitch(Context c, boolean on, BoolChange ch) {
             super(c);
             this.on = on;
             this.ch = ch;
             pos = new Spring(0.32, 0.72, on ? 1 : 0);
+            setFocusable(true);
             setOnClickListener(v -> toggle());
+            updateA11y();
+        }
+
+        void setA11yLabel(String label) {
+            a11yLabel = label;
+            updateA11y();
+        }
+
+        private void updateA11y() {
+            setContentDescription(a11yLabel + (on ? ", on" : ", off"));
         }
 
         void toggle() {
             if (!isEnabled()) return;
             on = !on;
             pos.to(on ? 1 : 0);
+            updateA11y();
             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_CLICKED);
             if (!anim) {
                 anim = true;
                 last = 0;
@@ -981,6 +1039,35 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
             t.setTextAlign(Paint.Align.CENTER);
             t.setTypeface(Typeface.create(Typeface.DEFAULT, 600, false));
             t.setTextSize(textSp * c.getResources().getDisplayMetrics().density);
+            setFocusable(true);
+            setClickable(true);
+            updateA11y();
+        }
+
+        private void updateA11y() {
+            StringBuilder sb = new StringBuilder("Options: ");
+            for (int k = 0; k < opts.length; k++) {
+                if (k > 0) sb.append(", ");
+                sb.append(opts[k]);
+            }
+            sb.append(". Selected: ").append(opts[sel]);
+            setContentDescription(sb);
+        }
+
+        @Override
+        public boolean performClick() {
+            if (!enabled || opts.length < 2) return false;
+            for (int step = 1; step <= opts.length; step++) {
+                int k = (sel + step) % opts.length;
+                if (ok != null && !ok[k]) continue;
+                setSelected(k, true);
+                final int pick = k;
+                if (delayMs > 0) postDelayed(() -> ch.on(pick), delayMs);
+                else post(() -> ch.on(pick));
+                sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_CLICKED);
+                return true;
+            }
+            return false;
         }
 
         void setSelected(int k, boolean animate) {
@@ -993,6 +1080,8 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
                 return;
             }
             sel = k;
+            updateA11y();
+            sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED);
             if (animate) {
                 pos.to(k);
                 if (!anim) {
@@ -1014,6 +1103,8 @@ final class SettingsSheet extends FrameLayout implements Choreographer.FrameCall
                 k = Math.max(0, Math.min(opts.length - 1, k));
                 if (k != sel && (ok == null || ok[k])) {
                     sel = k;
+                    updateA11y();
+                    sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED);
                     pos.to(k);
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                     if (!anim) {

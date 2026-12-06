@@ -221,6 +221,7 @@ final class Engine {
     private EGLSurface previewSurface = EGL14.EGL_NO_SURFACE;
     private EGLSurface encoderSurface = EGL14.EGL_NO_SURFACE;
     private int previewW, previewH;
+    private int loggedVW = -1, loggedVH = -1;
     private boolean hlgColorspace;
     private int program, warpProgram;
     private final int[] rawTex = new int[2];
@@ -2274,6 +2275,7 @@ final class Engine {
             if (previewSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, previewSurface);
             previewSurface = s == null ? EGL14.EGL_NO_SURFACE
                     : EGL14.eglCreateWindowSurface(display, config, s, new int[]{EGL14.EGL_NONE}, 0);
+            Log.i(TAG, "preview surface " + previewW + "x" + previewH + " -> " + w + "x" + h);
             previewW = w;
             previewH = h;
         });
@@ -3016,8 +3018,16 @@ final class Engine {
 
     private int[] previewViewport() {
         boolean portrait = setup.rotation == 90 || setup.rotation == 270;
-        return fitViewport(previewW, previewH, padLeft, padRight, padBottom,
+        int[] v = fitViewport(previewW, previewH, padLeft, padRight, padBottom,
                 portrait ? setup.outH : setup.outW, portrait ? setup.outW : setup.outH);
+        if (v[2] != loggedVW || v[3] != loggedVH) {
+            loggedVW = v[2];
+            loggedVH = v[3];
+            Log.i(TAG, "viewport " + v[2] + "x" + v[3] + " in " + previewW + "x" + previewH
+                    + " pad=" + padLeft + "," + padRight + "," + padBottom
+                    + " rotation=" + setup.rotation);
+        }
+        return v;
     }
 
     private void warpDraw(int x, int y, int vw, int vh) {

@@ -79,7 +79,7 @@ public final class RecordingService extends Service {
         }
         startForeground(NOTIFICATION_ID, notification());
         if (wake != null && !wake.isHeld()) wake.acquire();
-        return START_STICKY;
+        return START_NOT_STICKY;
     }
 
     private Notification notification() {

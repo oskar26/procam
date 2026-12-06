@@ -151,9 +151,11 @@ final class VideoInfo {
             codec = "";
         }
 
-        float fps = sanitizeFrameRate(parseFloat(captureFrameRate));
+        // The container's nominal track rate is what the camera was set to (24), while the
+        // capture metadata can report a perceptual average (23.0). Prefer the nominal value.
+        float fps = sanitizeFrameRate(trackFrameRate);
         if (fps == 0f) {
-            fps = sanitizeFrameRate(trackFrameRate);
+            fps = sanitizeFrameRate(parseFloat(captureFrameRate));
         }
 
         int bitsPerSecond = trackBitrate > 0 ? trackBitrate : retrieverBitrate;

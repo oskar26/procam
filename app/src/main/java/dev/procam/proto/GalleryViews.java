@@ -1381,6 +1381,10 @@ class GalleryListRow extends LinearLayout {
     private final TextView badge;
     private final GalleryIconButton info;
 
+    GalleryIconButton infoButton() {
+        return info;
+    }
+
     GalleryListRow(Context c) {
         super(c);
         int gap = GalleryStyle.dp(c, CARD_GAP_DP);
@@ -1568,8 +1572,10 @@ class GalleryListRow extends LinearLayout {
         }
 
         StringBuilder metaText = new StringBuilder();
-        appendMeta(metaText, dateText);
+        // Size first: in LARGEST order this is the value the user is comparing, and the
+        // date is never the reason a row is where it is.
         appendMeta(metaText, sizeText);
+        appendMeta(metaText, dateText);
         if (metaText.length() == 0) appendMeta(metaText, durationText);
         String metaString = metaText.toString();
         meta.setText(metaString);
